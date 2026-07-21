@@ -195,8 +195,11 @@ class MainWindow(QMainWindow):
         editor_lay.setSpacing(0)
 
         self._tabbar = TabBar(self)
+        from ui.find_bar import FindBar
+        self._find_bar = FindBar(self)
         self._editor = CodeEditor(self)
         editor_lay.addWidget(self._tabbar)
+        editor_lay.addWidget(self._find_bar)
         editor_lay.addWidget(self._editor)
 
         splitter = QSplitter(Qt.Orientation.Horizontal, self)
@@ -230,7 +233,7 @@ class MainWindow(QMainWindow):
         tb.upload.connect(self._cmd_run_script)
         tb.gpio_map.connect(lambda: self._bottom.log("Abrindo mapa GPIO...", "info"))
         tb.terminal.connect(lambda: self._bottom._switch(0))
-        tb.settings.connect(lambda: self._bottom.log("Configurações — em implementação.", "info"))
+        tb.settings.connect(self._cmd_settings)
 
         # Menu
         mb["new"].triggered.connect(self._cmd_new_file)
@@ -292,6 +295,12 @@ class MainWindow(QMainWindow):
             lambda: self._cmd_open_template("pic18_interrupts"))
         mb["pic_upload_hex"].triggered.connect(self._cmd_pic_upload_hex)
         mb["pic_check_tools"].triggered.connect(self._cmd_pic_check_tools)
+        mb["find"].triggered.connect(self._toggle_find_bar)
+        mb["format"].triggered.connect(self._cmd_format)
+        mb["board_manager"].triggered.connect(self._cmd_board_manager)
+        mb["lib_manager"].triggered.connect(self._cmd_library_manager)
+        mb["debug"].triggered.connect(self._cmd_debug)
+        mb["plotter"].triggered.connect(lambda: self._bottom.open_extra("Plotter"))
 
         # Tabs
         self._tabbar.tab_clicked.connect(self._open_file)
@@ -301,6 +310,28 @@ class MainWindow(QMainWindow):
         sid.file_clicked.connect(self._open_file)
         sid.file_rename.connect(self._cmd_rename_file)
         sid.file_close.connect(self._cmd_close_tab_named)
+
+        # FindBar
+        self._find_bar.find_next.connect(self._on_find_next)
+        self._find_bar.replace_one.connect(self._on_replace_one)
+        self._find_bar.replace_all.connect(self._on_replace_all)
+        self._find_bar.closed.connect(self._on_find_bar_closed)
+
+        # Erros clicáveis
+        self._bottom._errors.error_line_clicked.connect(
+            lambda fname, line: (
+                self._open_file_by_path(fname),
+                self._editor.go_to_line(line),
+            )
+        )
+
+        # Sketchbook
+        self._sidebar._sketchbook.project_open.connect(self._open_file_by_path)
+
+        # Debugger step
+        self._bottom._debugger.step_reached.connect(
+            self._editor.highlight_current_debug_line
+        )
 
         # Editor cursor
         self._editor.cursorPositionChanged_signal.connect(self._statusbar.set_cursor)
@@ -1147,6 +1178,129 @@ class MainWindow(QMainWindow):
             self._bottom.log(
                 "Instale MPLAB X + XC8 em microchip.com/mplab/compilers", "warn"
             )
+
+    # ── Board Manager (Tarefa 2) ──────────────────────────────────────────────
+    @pyqtSlot()
+    def _cmd_board_manager(self):
+        from ui.board_manager import BoardManagerDialog
+        dlg = BoardManagerDialog(self)
+        dlg.board_installed.connect(
+            lambda bid: self._bottom.log(f"Plataforma instalada: {bid}", "ok")
+        )
+        dlg.exec()
+
+    # ── Library Manager (Tarefa 3) ────────────────────────────────────────────
+    @pyqtSlot()
+    def _cmd_library_manager(self):
+        from ui.library_manager import LibraryManagerDialog
+        dlg = LibraryManagerDialog(self)
+        dlg.exec()
+
+    # ── Busca Ctrl+F (Tarefa 8) ───────────────────────────────────────────────
+    @pyqtSlot()
+    def _toggle_find_bar(self):
+        if self._find_bar.isVisible():
+            self._find_bar.close_bar()
+        else:
+            self._find_bar.open_bar()
+
+    @pyqtSlot(str, bool)
+    def _on_find_next(self, text: str, forward: bool):
+        if not text:
+            self._editor.highlight_occurrences("")
+            self._find_bar.set_match_info("")
+            return
+        count = self._editor.highlight_occurrences(text)
+        self._editor.find(text, forward)
+        if count == 0:
+            self._find_bar.set_match_info("Não encontrado")
+        else:
+            self._find_bar.set_match_info(f"{count} ocorrência(s)")
+
+    @pyqtSlot(str, str)
+    def _on_replace_one(self, find_text: str, replace_text: str):
+        if not find_text:
+            return
+        replaced = self._editor.replace_current(find_text, replace_text)
+        if replaced:
+            self._bottom.log(f"Substituído: '{find_text}' → '{replace_text}'", "ok")
+        else:
+            self._bottom.log("Nenhuma seleção para substituir.", "muted")
+
+    @pyqtSlot(str, str)
+    def _on_replace_all(self, find_text: str, replace_text: str):
+        if not find_text:
+            return
+        count = self._editor.replace_all(find_text, replace_text)
+        self._bottom.log(f"Substituídas {count} ocorrência(s).", "ok" if count else "muted")
+
+    @pyqtSlot()
+    def _on_find_bar_closed(self):
+        self._editor.highlight_occurrences("")
+        self._editor.setFocus()
+
+    # ── Autoformatação (Tarefa 9) ──────────────────────────────────────────────
+    @pyqtSlot()
+    def _cmd_format(self):
+        if self._editor.current_language() != "python":
+            self._bottom.log("Autoformatação disponível apenas para Python.", "muted")
+            return
+        code = self._editor.toPlainText()
+        from core.formatter import format_with_black
+        formatted, err = format_with_black(code)
+        if err:
+            self._bottom.log(f"Erro ao formatar: {err}", "err")
+        else:
+            self._editor.setPlainText(formatted)
+            self._bottom.log("Código formatado com sucesso.", "ok")
+
+    # ── Debugger pdb (Tarefa 5) ───────────────────────────────────────────────
+    @pyqtSlot()
+    def _cmd_debug(self):
+        if not self._active or not self._active.endswith(".py"):
+            self._bottom.log("Depuração disponível apenas para arquivos .py.", "muted")
+            return
+        self._flush_editor_to_file(self._active)
+        self._save_to_disk(self._active)
+        src = str(self._project_dir / self._active)
+        self._bottom._debugger.start_debug(src)
+        self._bottom.open_extra("Debugger")
+
+    # ── Erros clicáveis — abrir por caminho absoluto (Tarefa 7) ──────────────
+    @pyqtSlot(str)
+    def _open_file_by_path(self, path: str):
+        p = Path(path)
+        if not p.exists():
+            self._bottom.log(f"Arquivo não encontrado: {path}", "warn")
+            return
+        name = p.name
+        if name not in self._files:
+            try:
+                content = p.read_text(encoding="utf-8")
+            except Exception as e:
+                self._bottom.log(f"Erro ao abrir '{name}': {e}", "err")
+                return
+            entry = FileEntry(name)
+            entry.set_plain(content)
+            self._files[name] = entry
+        if name not in self._open_tabs:
+            self._open_tabs.append(name)
+            self._tabbar.add_tab(name)
+        self._push_recent(str(p))
+        self._open_file(name)
+
+    # ── Settings Dialog (Tarefa 10) ───────────────────────────────────────────
+    @pyqtSlot()
+    def _cmd_settings(self):
+        from ui.settings_dialog import SettingsDialog
+        dlg = SettingsDialog(self)
+        if dlg.exec():
+            self._bottom.log("Configurações atualizadas.", "ok")
+            new_dir = self._settings.value(
+                "project_dir", str(Path.home() / "programas")
+            )
+            self._project_dir = Path(new_dir)
+            self._project_dir.mkdir(parents=True, exist_ok=True)
 
     # ── Fechar janela ─────────────────────────────────────────────────────────
     def closeEvent(self, event):

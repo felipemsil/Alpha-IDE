@@ -11,7 +11,7 @@ from pathlib import Path
 
 from PyQt6.QtWidgets import (
     QWidget, QVBoxLayout, QLabel, QHBoxLayout,
-    QPushButton, QSizePolicy
+    QPushButton, QSizePolicy, QStackedWidget
 )
 from PyQt6.QtGui import QPainter, QColor
 from PyQt6.QtCore import Qt, pyqtSignal
@@ -231,15 +231,42 @@ class Sidebar(QWidget):
         root.setContentsMargins(0, 0, 0, 0)
         root.setSpacing(0)
 
-        # ── Seção Recentes ────────────────────────────────────────────────────
-        root.addWidget(_section_title("Recentes"))
+        # ── Toggle header (Recentes / Sketchbook) ────────────────────────────
+        hdr_toggle = QWidget(self)
+        hdr_toggle.setFixedHeight(24)
+        hdr_toggle.setStyleSheet(
+            f"background: {BG_SIDEBAR_HDR}; border-bottom: 1px solid {BORDER_MID};"
+        )
+        hdr_lay = QHBoxLayout(hdr_toggle)
+        hdr_lay.setContentsMargins(0, 0, 0, 0)
+        hdr_lay.setSpacing(0)
 
-        self._file_container = QWidget(self)
+        self._btn_recentes = QPushButton("RECENTES")
+        self._btn_sketch   = QPushButton("SKETCHBOOK")
+        for btn in (self._btn_recentes, self._btn_sketch):
+            btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            btn.setFixedHeight(24)
+        self._btn_recentes.clicked.connect(lambda: self._set_view(0))
+        self._btn_sketch.clicked.connect(lambda: self._set_view(1))
+        hdr_lay.addWidget(self._btn_recentes)
+        hdr_lay.addWidget(self._btn_sketch)
+        root.addWidget(hdr_toggle)
+
+        # ── QStackedWidget: página 0=Recentes, página 1=Sketchbook ──────────
+        self._stack = QStackedWidget(self)
+
+        # Página 0 — Recentes
+        page0 = QWidget()
+        p0_lay = QVBoxLayout(page0)
+        p0_lay.setContentsMargins(0, 0, 0, 0)
+        p0_lay.setSpacing(0)
+
+        self._file_container = QWidget(page0)
         self._file_container.setStyleSheet(f"background: {BG_SIDEBAR};")
         self._file_list = QVBoxLayout(self._file_container)
         self._file_list.setContentsMargins(0, 0, 0, 0)
         self._file_list.setSpacing(0)
-        root.addWidget(self._file_container)
+        p0_lay.addWidget(self._file_container)
 
         self._empty_label = QLabel("Nenhum arquivo aberto")
         self._empty_label.setStyleSheet(
@@ -247,9 +274,18 @@ class Sidebar(QWidget):
             f"padding: 8px 14px; font-family: sans-serif;"
         )
         self._empty_label.setWordWrap(True)
-        root.addWidget(self._empty_label)
+        p0_lay.addWidget(self._empty_label)
+        p0_lay.addStretch(1)
 
-        root.addStretch(1)
+        self._stack.addWidget(page0)
+
+        # Página 1 — Sketchbook
+        from ui.sketchbook_panel import SketchbookPanel
+        self._sketchbook = SketchbookPanel(self._get_dir(), self)
+        self._stack.addWidget(self._sketchbook)
+
+        root.addWidget(self._stack, 1)
+        self._set_view(0)
 
         # ── Terminal externo (parte inferior da sidebar) ───────────────────────
         sep = QWidget(self)
@@ -264,6 +300,26 @@ class Sidebar(QWidget):
         pad = QWidget(self)
         pad.setFixedHeight(6)
         root.addWidget(pad)
+
+    def _set_view(self, idx: int):
+        self._stack.setCurrentIndex(idx)
+        _base = (
+            "QPushButton {{ background: transparent; border: none; "
+            "font-size: 10px; letter-spacing: 0.07em; padding: 0 8px; "
+            "color: {color}; border-bottom: {border}; }}"
+        )
+        self._btn_recentes.setStyleSheet(
+            _base.format(
+                color="#ddd" if idx == 0 else TEXT_MUTED,
+                border=f"1.5px solid {ACCENT}" if idx == 0 else "1.5px solid transparent",
+            )
+        )
+        self._btn_sketch.setStyleSheet(
+            _base.format(
+                color="#ddd" if idx == 1 else TEXT_MUTED,
+                border=f"1.5px solid {ACCENT}" if idx == 1 else "1.5px solid transparent",
+            )
+        )
 
     def set_files(self, names: list, active: str):
         for item in self._file_items.values():

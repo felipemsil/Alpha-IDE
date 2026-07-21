@@ -120,6 +120,8 @@ def build_menubar(parent) -> QMenuBar:
     m_gpio.addSeparator()
     a_gpio_map     = m_gpio.addAction("Mapa de pinos")
     a_check_env    = m_gpio.addAction("Verificar ambiente GPIO")
+    a_debug        = m_gpio.addAction("Depurar (pdb)...")
+    a_debug.setShortcut(QKeySequence("F6"))
     m_gpio.addSeparator()
     a_install_opi  = m_gpio.addAction("Instalar OPi.GPIO (pip)")
     a_install_smb  = m_gpio.addAction("Instalar smbus2 (pip)")
@@ -137,10 +139,13 @@ def build_menubar(parent) -> QMenuBar:
     a_fmt   = m_tools.addAction("Autoformatação")
     a_fmt.setShortcut(QKeySequence("Ctrl+T"))
     m_tools.addSeparator()
-    m_tools.addAction("Gerenciar Bibliotecas...")
+    a_lib_mgr = m_tools.addAction("Gerenciador de Bibliotecas...")
+    a_lib_mgr.setShortcut(QKeySequence("Ctrl+Shift+I"))
+    a_board_mgr = m_tools.addAction("Gerenciador de Placas...")
+    a_board_mgr.setShortcut(QKeySequence("Ctrl+Shift+B"))
     a_serial = m_tools.addAction("Monitor serial")
     a_serial.setShortcut(QKeySequence("Ctrl+Shift+M"))
-    m_tools.addAction("Plotter serial")
+    a_plotter = m_tools.addAction("Plotter serial")
 
     # ── Ajuda ─────────────────────────────────────────────────────────────────
     m_help = mb.addMenu("Ajuda")
@@ -160,9 +165,13 @@ def build_menubar(parent) -> QMenuBar:
         "find":         a_find,
         "serial":       a_serial,
         "format":       a_fmt,
+        "lib_manager":  a_lib_mgr,
+        "board_manager": a_board_mgr,
+        "plotter":      a_plotter,
         "run_script":   a_run_script,
         "stop_script":  a_stop_script,
         "check_env":    a_check_env,
+        "debug":        a_debug,
         "gpio_map":     a_gpio_map,
         "install_opi":  a_install_opi,
         "install_smb":  a_install_smb,

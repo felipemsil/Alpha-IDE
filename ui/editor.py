@@ -332,6 +332,7 @@ class CodeEditor(QPlainTextEdit):
         """)
 
     def set_language(self, lang: str):
+        self._lang = lang
         if self._highlighter:
             self._highlighter.setDocument(None)
             self._highlighter = None
@@ -339,6 +340,9 @@ class CodeEditor(QPlainTextEdit):
             self._highlighter = PythonHighlighter(self.document())
         elif lang == "c":
             self._highlighter = CHighlighter(self.document())
+
+    def current_language(self) -> str:
+        return getattr(self, "_lang", "none")
 
     # ── Teclas inteligentes ───────────────────────────────────────────────────
     def keyPressEvent(self, event):

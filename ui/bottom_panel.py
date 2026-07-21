@@ -221,6 +221,16 @@ class BottomPanel(QWidget):
         self._repl = ReplPanel(self)
         self._add_panel_tab("Shell", self._repl)
 
+        # Serial Plotter
+        from ui.serial_plotter import SerialPlotter
+        self._plotter = SerialPlotter()
+        self._add_panel_tab("Plotter", self._plotter)
+
+        # Debugger pdb
+        from ui.debugger_panel import DebuggerPanel
+        self._debugger = DebuggerPanel()
+        self._add_panel_tab("Debugger", self._debugger)
+
     # ── Gestão dinâmica de abas ───────────────────────────────────────────────
 
     def _add_panel_tab(self, label: str, widget: QWidget):
