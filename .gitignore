@@ -1,0 +1,16 @@
+__pycache__/
+*.pyc
+*.pyo
+.venv/
+venv/
+env/
+*.spec
+build/
+dist/
+*.egg-info/
+.eggs/
+.claude/settings.local.json
+atualizacoes/.claude/settings.local.json
+*.log
+.DS_Store
+Thumbs.db
