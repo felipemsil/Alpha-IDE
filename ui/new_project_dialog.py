@@ -2,6 +2,7 @@
 ui/new_project_dialog.py — Diálogo de configuração de novo projeto.
 """
 
+from pathlib import Path
 from PyQt6.QtWidgets import (
     QDialog, QVBoxLayout, QHBoxLayout, QLabel,
     QPushButton, QLineEdit, QComboBox, QWidget,
@@ -37,7 +38,7 @@ BOARD_DESC: dict[str, str] = {
 
 
 class NewProjectDialog(QDialog):
-    def __init__(self, parent=None, default_board_id: str = "orangepi4pro"):
+    def __init__(self, parent=None, default_board_id: str = "esp32"):
         super().__init__(parent)
         self.setWindowTitle("Novo Projeto — GPIO IDE")
         self.setFixedWidth(520)
@@ -274,11 +275,14 @@ class NewProjectDialog(QDialog):
         }
         base = suggestions.get(self._board_id, "sem_titulo")
         current = self._filename_input.text().strip()
-        defaults = [
-            "blink_gpio.py","blink_gpio.c","main.py","main.c",
-            "app_main.c","sketch.c","sem_titulo.py","sem_titulo.c",
-        ]
-        if not current or current in defaults:
+
+        # Se o campo tem conteúdo mas com extensão errada para a linguagem
+        # selecionada, troca a extensão mantendo o stem do nome
+        if current and "." in current and not current.lower().endswith(ext):
+            stem = Path(current).stem
+            self._filename_input.setText(f"{stem}{ext}")
+            self._filename_input.selectAll()
+        elif not current:
             self._filename_input.setText(f"{base}{ext}")
             self._filename_input.selectAll()
 
@@ -296,8 +300,11 @@ class NewProjectDialog(QDialog):
         lang = self._current_lang()
         name = self._filename_input.text().strip()
         ext  = LANG_EXT[lang]
-        if not name.endswith(ext) and "." not in name:
-            name += ext
+        # Garante sempre a extensão correta para a linguagem escolhida
+        if "." in name:
+            name = Path(name).stem + ext
+        else:
+            name = name + ext
         self._language = lang
         self._filename = name
         self.accept()

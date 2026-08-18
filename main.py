@@ -1,6 +1,5 @@
 """
-Orange Pi 4 Pro — GPIO IDE
-Ponto de entrada da aplicação.
+GPIO IDE — Ponto de entrada da aplicação.
 
 Instalação:
     pip install PyQt6
@@ -17,8 +16,8 @@ from ui.main_window import MainWindow
 
 def main():
     app = QApplication(sys.argv)
-    app.setApplicationName("Orange Pi 4 Pro — GPIO IDE")
-    app.setOrganizationName("OrangePi GPIO IDE")
+    app.setApplicationName("GPIO IDE")
+    app.setOrganizationName("GPIO IDE")
 
     # Fonte padrão do sistema
     font = QFont()

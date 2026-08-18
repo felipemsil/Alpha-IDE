@@ -119,7 +119,7 @@ class Toolbar(QWidget):
         """Habilita/desabilita o botão de mapa GPIO conforme a placa selecionada."""
         self._btn_gpio.setEnabled(enabled)
         self._btn_gpio.setToolTip(
-            "Mapa GPIO — Orange Pi 4 Pro" if enabled
+            "Mapa GPIO" if enabled
             else "Mapa GPIO indisponível para esta placa"
         )
         opacity = "1.0" if enabled else "0.3"

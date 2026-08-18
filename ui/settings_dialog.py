@@ -22,7 +22,7 @@ class SettingsDialog(QDialog):
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        self.setWindowTitle("Configurações — Orange Pi 4 Pro IDE")
+        self.setWindowTitle("Configurações — GPIO IDE")
         self.setFixedSize(520, 400)
         self.setWindowModality(Qt.WindowModality.WindowModal)
         self.setWindowFlags(
@@ -309,7 +309,7 @@ class SettingsDialog(QDialog):
         self._ed_autosave.setValue(int(s.value("editor/autosave_min", 10)))
 
         self._proj_dir.setText(
-            s.value("project_dir", str(Path.home() / "orangepi_gpio_project"))
+            s.value("project_dir", str(Path.home() / "programas"))
         )
         sudo_val = s.value("project/use_sudo", True)
         self._proj_sudo.setChecked(

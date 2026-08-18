@@ -81,9 +81,6 @@ VID_PID_MAP: dict[str, dict] = {
         "gpio_map": False,
         "firmware": "ESP-IDF / MicroPython",
     },
-    # ESP32 clássico + ESP32-S2/S3 com adaptador CH340 externo
-    # (compartilhado com Orange Pi — diferenciado pela descrição)
-    # 1A86:7523 já mapeado como Orange Pi; ESP32 com CH340 cai aqui
     # ESP32 com CP2102 (adaptador USB-Serial Silicon Labs)
     "10C4:EA60": {
         "id":       "esp32",
@@ -124,26 +121,10 @@ VID_PID_MAP: dict[str, dict] = {
         "gpio_map": False,
         "firmware": "MicroPython",
     },
-    # Orange Pi — aparece como CH340/CP210x quando conectado via USB-serial
-    # VID:PID varia conforme o adaptador; os mais comuns:
-    "1A86:7523": {
-        "id":       "orangepi4pro",
-        "label":    "Orange Pi (CH340)",
-        "chip":     "RK3399",
-        "icon":     "🟠",
-        "lang":     "Python",
-        "gpio_map": True,
-        "firmware": "Linux",
-    },
-    "10C4:EA60": {
-        "id":       "orangepi4pro",
-        "label":    "Orange Pi (CP2102)",
-        "chip":     "RK3399",
-        "icon":     "🟠",
-        "lang":     "Python",
-        "gpio_map": True,
-        "firmware": "Linux",
-    },
+    # CH340 (1A86:7523) e CH340G (1A86:7522) são chips genéricos usados por
+    # Arduino Nano clones, ESP32 DevKits, adaptadores USB-serial, etc.
+    # Não é possível identificar a placa-alvo só pelo VID:PID.
+    # → NÃO incluir no mapa: deixar o usuário selecionar manualmente.
     # Arduino Uno (para referência futura)
     "2341:0043": {
         "id":       "arduino_uno",

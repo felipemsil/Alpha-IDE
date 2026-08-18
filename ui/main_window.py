@@ -1081,8 +1081,8 @@ class MainWindow(QMainWindow):
     # ── Upload ────────────────────────────────────────────────────────────────
     @pyqtSlot()
     def _cmd_upload(self):
-        self._bottom.log("Enviando para Orange Pi 4 Pro via SSH...", "info")
-        self._bottom.log("(Configure SSH em Configurações para upload real)", "muted")
+        self._bottom.log("Upload: use o botão de execução (Ctrl+E) para o script ativo.", "muted")
+        self._bottom.log("(Para upload remoto via SSH, configure em Configurações)", "muted")
 
     # ── Utilitários GPIO ──────────────────────────────────────────────────────
     def _run_pip(self, package: str):
@@ -1114,11 +1114,11 @@ class MainWindow(QMainWindow):
                     self._bottom.log(line, "muted")
             else:
                 self._bottom.log(
-                    "gpio readall falhou — execute diretamente na Orange Pi.", "warn"
+                    "gpio readall falhou — comando disponível apenas em SBCs com wiringOP.", "warn"
                 )
         except FileNotFoundError:
             self._bottom.log(
-                "Comando 'gpio' nao encontrado. Disponivel apenas na Orange Pi.", "warn"
+                "Comando 'gpio' não encontrado. Disponível apenas em SBCs com wiringOP.", "warn"
             )
 
     # ── PIC18F4550 ────────────────────────────────────────────────────────────
