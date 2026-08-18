@@ -86,21 +86,14 @@ def build_menubar(parent) -> QMenuBar:
     a_find = m_edit.addAction("Localizar")
     a_find.setShortcut(QKeySequence("Ctrl+F"))
 
-    # ── GPIO ──────────────────────────────────────────────────────────────────
+    # ── GPIO / Script ─────────────────────────────────────────────────────────
     m_gpio = mb.addMenu("GPIO")
-    a_run_script  = m_gpio.addAction("Executar script (sudo)")
+    a_run_script  = m_gpio.addAction("Executar script")
     a_run_script.setShortcut(QKeySequence("Ctrl+E"))
     a_stop_script = m_gpio.addAction("Parar execução")
     m_gpio.addSeparator()
     # Templates
     m_tmpl = m_gpio.addMenu("Templates")
-    a_tmpl_blink   = m_tmpl.addAction("Blink LED")
-    a_tmpl_multi   = m_tmpl.addAction("Multi LED (sequência)")
-    a_tmpl_button  = m_tmpl.addAction("Botão + LED")
-    a_tmpl_pwm     = m_tmpl.addAction("PWM — Fade LED")
-    a_tmpl_read    = m_tmpl.addAction("Ler todos os pinos")
-    a_tmpl_event   = m_tmpl.addAction("Detecção de evento")
-    m_tmpl.addSeparator()
     m_esp32 = m_tmpl.addMenu("⚡ ESP32")
     a_tmpl_esp32_blink  = m_esp32.addAction("Blink LED (C/ESP-IDF)")
     a_tmpl_esp32_gpio   = m_esp32.addAction("GPIO: botão + LED (C/ESP-IDF)")
@@ -119,16 +112,10 @@ def build_menubar(parent) -> QMenuBar:
     a_tmpl_pic_isr      = m_pic.addAction("Interrupções remapeadas")
     m_gpio.addSeparator()
     a_gpio_map     = m_gpio.addAction("Mapa de pinos")
-    a_check_env    = m_gpio.addAction("Verificar ambiente GPIO")
     a_debug        = m_gpio.addAction("Depurar (pdb)...")
     a_debug.setShortcut(QKeySequence("F6"))
     m_gpio.addSeparator()
-    a_install_opi  = m_gpio.addAction("Instalar OPi.GPIO (pip)")
-    a_install_smb  = m_gpio.addAction("Instalar smbus2 (pip)")
-    a_install_spi  = m_gpio.addAction("Instalar spidev (pip)")
     a_install_blk  = m_gpio.addAction("Instalar black + pyflakes (pip)")
-    m_gpio.addSeparator()
-    a_readall      = m_gpio.addAction("gpio readall (local)")
     m_gpio.addSeparator()
     a_pic_upload_hex  = m_gpio.addAction("Upload .hex → PIC18F4550...")
     a_pic_upload_hex.setShortcut(QKeySequence("Ctrl+U"))
@@ -150,7 +137,6 @@ def build_menubar(parent) -> QMenuBar:
     # ── Ajuda ─────────────────────────────────────────────────────────────────
     m_help = mb.addMenu("Ajuda")
     m_help.addAction("Sobre")
-    m_help.addAction("Documentação OPi.GPIO")
 
     # Referências às actions para conectar em main_window
     mb._actions = {
@@ -170,20 +156,9 @@ def build_menubar(parent) -> QMenuBar:
         "plotter":      a_plotter,
         "run_script":   a_run_script,
         "stop_script":  a_stop_script,
-        "check_env":    a_check_env,
         "debug":        a_debug,
         "gpio_map":     a_gpio_map,
-        "install_opi":  a_install_opi,
-        "install_smb":  a_install_smb,
-        "install_spi":  a_install_spi,
         "install_blk":  a_install_blk,
-        "gpio_readall": a_readall,
-        "tmpl_blink":        a_tmpl_blink,
-        "tmpl_multi":        a_tmpl_multi,
-        "tmpl_button":       a_tmpl_button,
-        "tmpl_pwm":          a_tmpl_pwm,
-        "tmpl_read":         a_tmpl_read,
-        "tmpl_event":        a_tmpl_event,
         "tmpl_esp32_blink":  a_tmpl_esp32_blink,
         "tmpl_esp32_gpio":   a_tmpl_esp32_gpio,
         "tmpl_esp32_py":     a_tmpl_esp32_py,

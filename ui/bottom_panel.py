@@ -52,9 +52,9 @@ class TerminalOutput(QTextEdit):
         self.setFont(font)
         self.setLineWrapMode(QTextEdit.LineWrapMode.NoWrap)
 
-        self.log("Orange Pi 4 Pro GPIO IDE — pronto", "muted")
-        self.log("Biblioteca: OPi.GPIO  |  Ctrl+R: verificar  |  Ctrl+E: executar", "info")
-        self.log("Novo arquivo: Ctrl+N  |  Templates: menu GPIO", "muted")
+        self.log("GPIO IDE — pronto", "muted")
+        self.log("Ctrl+N: Novo projeto  |  Ctrl+E: Executar  |  Ctrl+R: Verificar", "info")
+        self.log("Templates: menu GPIO  |  Gerenciadores: menu Ferramentas", "muted")
 
     def log(self, message: str, level: str = "muted"):
         color = LEVEL_COLORS.get(level, TERM_MUTED)

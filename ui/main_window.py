@@ -11,7 +11,7 @@ from pathlib import Path
 
 from PyQt6.QtWidgets import (
     QMainWindow, QWidget, QVBoxLayout, QHBoxLayout,
-    QSplitter, QInputDialog, QFileDialog, QMessageBox,
+    QSplitter, QStackedWidget, QInputDialog, QFileDialog, QMessageBox,
     QDialog, QLabel, QLineEdit, QPushButton, QMenu
 )
 from PyQt6.QtCore import Qt, QTimer, QSettings, pyqtSlot, QObject, pyqtSignal
@@ -22,9 +22,7 @@ from core.theme import (
     ACCENT, ACCENT_DIM, TEXT_MAIN
 )
 from core.files import FileEntry, default_files
-from core.gpio_env import (
-    ScriptRunner, check_dependencies, new_file_stub, TEMPLATES
-)
+from core.gpio_env import ScriptRunner, TEMPLATES
 from core.board_detector import BoardDetector
 from ui.menubar    import build_menubar
 from ui.toolbar    import Toolbar
@@ -119,7 +117,7 @@ class MainWindow(QMainWindow):
 
     def __init__(self):
         super().__init__()
-        self.setWindowTitle("Orange Pi 4 Pro — GPIO IDE")
+        self.setWindowTitle("GPIO IDE")
         self.resize(1100, 680)
         self.setMinimumSize(800, 560)
         self.setStyleSheet(GLOBAL_QSS)
@@ -156,13 +154,12 @@ class MainWindow(QMainWindow):
         self._setup_shortcuts()
         self._start_autosave()
 
-        # Carrega arquivos padrão se projeto vazio
+        # Carrega sessão anterior ou exibe tela inicial
         self._load_project_or_defaults()
         self._refresh_all()
 
-        # Verifica ambiente GPIO e inicia detecção de placas
-        QTimer.singleShot(300, self._check_gpio_env)
-        QTimer.singleShot(600, self._detector.start)
+        # Inicia detecção de placas USB
+        QTimer.singleShot(400, self._detector.start)
 
     # ── Construção da UI ──────────────────────────────────────────────────────
     def _build_ui(self):
@@ -188,9 +185,17 @@ class MainWindow(QMainWindow):
             self,
             project_dir_fn=lambda: self._project_dir
         )
-        editor_col = QWidget(self)
-        editor_col.setStyleSheet(f"background: {BG_EDITOR};")
-        editor_lay = QVBoxLayout(editor_col)
+
+        # QStackedWidget: página 0 = tela inicial, página 1 = editor real
+        from ui.welcome_screen import WelcomeScreen
+        self._editor_stack = QStackedWidget(self)
+
+        self._welcome = WelcomeScreen()
+        self._editor_stack.addWidget(self._welcome)
+
+        editor_area = QWidget(self)
+        editor_area.setStyleSheet(f"background: {BG_EDITOR};")
+        editor_lay = QVBoxLayout(editor_area)
         editor_lay.setContentsMargins(0, 0, 0, 0)
         editor_lay.setSpacing(0)
 
@@ -201,10 +206,11 @@ class MainWindow(QMainWindow):
         editor_lay.addWidget(self._tabbar)
         editor_lay.addWidget(self._find_bar)
         editor_lay.addWidget(self._editor)
+        self._editor_stack.addWidget(editor_area)
 
         splitter = QSplitter(Qt.Orientation.Horizontal, self)
         splitter.addWidget(self._sidebar)
-        splitter.addWidget(editor_col)
+        splitter.addWidget(self._editor_stack)
         splitter.setStretchFactor(0, 0)
         splitter.setStretchFactor(1, 1)
         splitter.setSizes([192, 800])
@@ -235,6 +241,11 @@ class MainWindow(QMainWindow):
         tb.terminal.connect(lambda: self._bottom._switch(0))
         tb.settings.connect(self._cmd_settings)
 
+        # Tela inicial
+        self._welcome.new_project.connect(self._show_new_project_dialog)
+        self._welcome.open_file.connect(self._cmd_open_file)
+        self._welcome.open_recent.connect(self._open_file_by_path)
+
         # Menu
         mb["new"].triggered.connect(self._cmd_new_file)
         mb["open"].triggered.connect(self._cmd_open_file)
@@ -248,25 +259,8 @@ class MainWindow(QMainWindow):
         mb["stop_script"].triggered.connect(
             lambda: self._runner.stop() if self._runner else None
         )
-        mb["check_env"].triggered.connect(self._check_gpio_env)
-        mb["install_opi"].triggered.connect(lambda: self._run_pip("OPi.GPIO"))
-        mb["install_smb"].triggered.connect(lambda: self._run_pip("smbus2"))
-        mb["install_spi"].triggered.connect(lambda: self._run_pip("spidev"))
         mb["install_blk"].triggered.connect(lambda: self._run_pip("black pyflakes"))
-        mb["gpio_readall"].triggered.connect(self._cmd_gpio_readall)
-        mb["tmpl_blink"].triggered.connect(
-            lambda: self._cmd_open_template("blink_led"))
-        mb["tmpl_multi"].triggered.connect(
-            lambda: self._cmd_open_template("multi_led"))
-        mb["tmpl_button"].triggered.connect(
-            lambda: self._cmd_open_template("button_led"))
-        mb["tmpl_pwm"].triggered.connect(
-            lambda: self._cmd_open_template("pwm_fade"))
-        mb["tmpl_read"].triggered.connect(
-            lambda: self._cmd_open_template("gpio_read_all"))
         mb["serial"].triggered.connect(lambda: self._bottom._switch(2))
-        mb["tmpl_event"].triggered.connect(
-            lambda: self._cmd_open_template("event_detect"))
         mb["tmpl_esp32_blink"].triggered.connect(
             lambda: self._cmd_open_template("esp32_blink"))
         mb["tmpl_esp32_gpio"].triggered.connect(
@@ -295,6 +289,7 @@ class MainWindow(QMainWindow):
             lambda: self._cmd_open_template("pic18_interrupts"))
         mb["pic_upload_hex"].triggered.connect(self._cmd_pic_upload_hex)
         mb["pic_check_tools"].triggered.connect(self._cmd_pic_check_tools)
+        mb["gpio_map"].triggered.connect(lambda: self._bottom.log("Abrindo mapa GPIO...", "info"))
         mb["find"].triggered.connect(self._toggle_find_bar)
         mb["format"].triggered.connect(self._cmd_format)
         mb["board_manager"].triggered.connect(self._cmd_board_manager)
@@ -390,8 +385,7 @@ class MainWindow(QMainWindow):
 
         if last_path and last_path.exists():
             self._restore_last_file(last_path)
-        else:
-            self._show_new_project_dialog()
+        # else: tela inicial é exibida pelo _refresh_all
 
     def _restore_last_file(self, last_path: Path):
         name = last_path.name
@@ -429,12 +423,11 @@ class MainWindow(QMainWindow):
     def _show_new_project_dialog(self):
         from ui.new_project_dialog import NewProjectDialog
 
-        default_board = self._settings.value("last_board_id", "orangepi4pro")
+        default_board = self._settings.value("last_board_id", "esp32")
         dlg = NewProjectDialog(self, default_board_id=default_board)
 
         if dlg.exec() != QDialog.DialogCode.Accepted:
-            self._create_untitled(board_id="orangepi4pro", language="Python")
-            return
+            return   # fica na tela inicial
 
         self._settings.setValue("last_board_id", dlg.board_id)
         self._create_project_file(
@@ -474,6 +467,7 @@ class MainWindow(QMainWindow):
         self._bottom.log(
             f"Projeto: {name}  |  {board['label']}  |  {language}", "info"
         )
+        self._show_editor()
 
     def _save_file_settings(self, filepath: str, board_id: str, language: str):
         key = self._file_settings_key(filepath)
@@ -585,12 +579,21 @@ class MainWindow(QMainWindow):
         if name.endswith(".py"):
             self._editor.set_language("python")
             self._statusbar.set_language("Python")
-        elif name.endswith((".c", ".h", ".ino")):
+        elif name.endswith((".c", ".h", ".ino", ".cpp")):
             self._editor.set_language("c")
             self._statusbar.set_language("C")
 
-    def _create_untitled(self, board_id: str = "orangepi4pro",
-                          language: str = "Python"):
+    def _show_welcome(self):
+        """Exibe a tela inicial (sem projeto aberto)."""
+        self._welcome.update_recents(self._recents)
+        self._editor_stack.setCurrentIndex(0)
+
+    def _show_editor(self):
+        """Exibe a área de edição."""
+        self._editor_stack.setCurrentIndex(1)
+
+    def _create_untitled(self, board_id: str = "esp32",
+                          language: str = "C"):
         ext  = ".py" if language == "Python" else ".c"
         name = f"sem_titulo{ext}"
         counter = 1
@@ -631,12 +634,15 @@ class MainWindow(QMainWindow):
         self._tabbar.set_active(self._active)
         if self._active:
             self._load_editor(self._active)
+            self._show_editor()
+        else:
+            self._show_welcome()
 
     def _lang_for(self, name: str) -> str:
         """Detecta linguagem pelo nome/extensão do arquivo."""
         if name.endswith(".py"):
             return "python"
-        if name.endswith((".c", ".h", ".cpp")):
+        if name.endswith((".c", ".h", ".cpp", ".ino")):
             return "c"
         return "none"
 
@@ -742,11 +748,12 @@ class MainWindow(QMainWindow):
             self._bottom.log(f"Arquivo '{name}' já existe.", "warn")
             return
 
-        # Stub padrão conforme extensão
+        # Stub baseado na placa e extensão atuais
+        board = self._statusbar.current_board
         if name.endswith(".py"):
-            stub = new_file_stub(name)
-        elif name.endswith((".c", ".h")):
-            stub = f"// {name} — Orange Pi 4 Pro\n"
+            stub = self._make_stub(board["id"], "Python", name)
+        elif name.endswith((".c", ".h", ".ino")):
+            stub = self._make_stub(board["id"], "C", name)
         else:
             stub = f"# {name}\n"
 
@@ -763,19 +770,23 @@ class MainWindow(QMainWindow):
 
         self._open_file(name)
         self._bottom.log(f"Arquivo '{name}' criado.", "ok")
+        self._show_editor()
 
     @pyqtSlot()
     def _cmd_open_file(self):
         path, _ = QFileDialog.getOpenFileName(
             self, "Abrir arquivo", str(self._project_dir),
-            "Python (*.py);;Código C (*.c *.h);;Makefile;;Todos os arquivos (*.*)"
+            "Todos os suportados (*.py *.c *.h *.ino *.hex);;"
+            "Python (*.py);;Código C/Arduino (*.c *.h *.ino);;"
+            "Firmware HEX (*.hex);;Todos os arquivos (*.*)"
         )
         if not path:
             return
         p = Path(path)
         name = p.name
+        is_hex = p.suffix.lower() == ".hex"
         try:
-            content = p.read_text(encoding="utf-8")
+            content = p.read_text(encoding="utf-8", errors="replace")
         except Exception as e:
             self._bottom.log(f"Erro ao abrir '{name}': {e}", "error")
             return
@@ -789,7 +800,8 @@ class MainWindow(QMainWindow):
         self._push_recent(str(p))
         self._open_file(name)
         size_kb = p.stat().st_size / 1024
-        self._bottom.log(f"Arquivo '{name}' aberto ({size_kb:.1f} KB).", "ok")
+        mode = " (somente leitura)" if is_hex else ""
+        self._bottom.log(f"Arquivo '{name}' aberto ({size_kb:.1f} KB){mode}.", "ok")
 
     @pyqtSlot(str)
     def _open_file(self, name: str):
@@ -804,12 +816,18 @@ class MainWindow(QMainWindow):
             self._tabbar.add_tab(name)
         self._tabbar.set_active(name)
         self._load_editor(name)
-        # Atualiza recentes
+        # Modo leitura para arquivos .hex
+        is_hex = name.lower().endswith(".hex")
+        self._editor.setReadOnly(is_hex)
+        if is_hex:
+            self._bottom.log(f"'{name}' aberto em modo leitura (HEX binário).", "muted")
+        # Atualiza recentes e mostra editor
         path = self._project_dir / name
         if path.exists():
             self._push_recent(str(path))
         else:
             self._update_recents_sidebar()
+        self._show_editor()
 
     def _flush_editor_to_file(self, name: str):
         entry = self._files.get(name)
@@ -891,9 +909,13 @@ class MainWindow(QMainWindow):
             if self._active:
                 self._load_editor(self._active)
                 self._tabbar.set_active(self._active)
+                self._editor.setReadOnly(self._active.lower().endswith(".hex"))
             else:
                 self._editor.clear()
+                self._editor.setReadOnly(False)
         self._update_recents_sidebar()
+        if not self._open_tabs:
+            self._show_welcome()
 
     @pyqtSlot(str)
     def _cmd_rename_file(self, name: str):
@@ -923,20 +945,10 @@ class MainWindow(QMainWindow):
         self._update_recents_sidebar()
         self._bottom.log(f"Renomeado: '{name}' → '{new_name}'", "info")
 
-    # ── Verificação de ambiente GPIO ──────────────────────────────────────────
+    # ── Verificação de ambiente (arquivada — ver core/opi_archive/) ───────────
     def _check_gpio_env(self):
-        deps = check_dependencies()
-        if deps["python3"]:
-            self._bottom.log(f"Python: {deps['python3_version']}", "info")
-        else:
-            self._bottom.log("python3 não encontrado no PATH!", "err")
-
-        if deps["preferred_lib"]:
-            self._bottom.log(f"Lib GPIO: {deps['preferred_lib']} ✓", "ok")
-        else:
-            self._bottom.log(
-                f"OPi.GPIO não instalado. Execute: {deps['install_cmd']}", "warn"
-            )
+        import sys as _sys
+        self._bottom.log(f"Python: {_sys.version.split()[0]}", "info")
 
     # ── Compilação / Verificação ──────────────────────────────────────────────
     @pyqtSlot()
@@ -1064,6 +1076,7 @@ class MainWindow(QMainWindow):
         self._push_recent(str(path))
         self._open_file(name)
         self._bottom.log(f"Template '{tmpl['label']}' aberto em {name}", "ok")
+        self._show_editor()
 
     # ── Upload ────────────────────────────────────────────────────────────────
     @pyqtSlot()
