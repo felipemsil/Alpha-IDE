@@ -203,8 +203,23 @@ class MainWindow(QMainWindow):
         from ui.find_bar import FindBar
         self._find_bar = FindBar(self)
         self._editor = CodeEditor(self)
+
+        # Banner de aviso para arquivos .hex (somente leitura)
+        self._hex_banner = QLabel(
+            "  ⚠  Arquivo binário compilado (.hex) — somente visualização.  "
+            "Edição, formatação e depuração desativadas."
+        )
+        self._hex_banner.setStyleSheet(
+            "QLabel { background: #1a1e1a; color: #6a8a6a;"
+            " font-size: 11px; padding: 5px 12px;"
+            " border-bottom: 1px solid #2a3a2a; }"
+        )
+        self._hex_banner.setFixedHeight(28)
+        self._hex_banner.hide()
+
         editor_lay.addWidget(self._tabbar)
         editor_lay.addWidget(self._find_bar)
+        editor_lay.addWidget(self._hex_banner)
         editor_lay.addWidget(self._editor)
         self._editor_stack.addWidget(editor_area)
 
@@ -247,6 +262,7 @@ class MainWindow(QMainWindow):
         self._welcome.open_recent.connect(self._open_file_by_path)
 
         # Menu
+        mb["new_project"].triggered.connect(self._show_new_project_dialog)
         mb["new"].triggered.connect(self._cmd_new_file)
         mb["open"].triggered.connect(self._cmd_open_file)
         mb["save"].triggered.connect(self._cmd_save)
@@ -421,22 +437,52 @@ class MainWindow(QMainWindow):
             self._show_new_project_dialog()
 
     def _show_new_project_dialog(self):
-        from ui.new_project_dialog import NewProjectDialog
+        from ui.new_project_wizard import NewProjectWizard
 
-        default_board = self._settings.value("last_board_id", "esp32")
-        dlg = NewProjectDialog(self, default_board_id=default_board)
+        wiz = NewProjectWizard(self)
+        if not wiz.exec():
+            return   # cancelado — fica na tela inicial
 
-        if dlg.exec() != QDialog.DialogCode.Accepted:
-            return   # fica na tela inicial
+        lang         = wiz.language       # "python" | "c" | "ino"
+        raw_board_id = wiz.board_id       # "" = auto-detectar
+        name         = wiz.project_name   # ex: "blink_led"
+        folder       = wiz.project_folder
+        filename     = wiz.filename       # ex: "blink_led.py"
 
-        self._settings.setValue("last_board_id", dlg.board_id)
+        # Atualiza pasta de projetos se o usuário escolheu outra
+        import pathlib
+        folder_path = pathlib.Path(folder)
+        folder_path.mkdir(parents=True, exist_ok=True)
+        if folder_path != self._project_dir:
+            self._project_dir = folder_path
+            self._settings.setValue("project_dir", str(folder_path))
+
+        # Resolve board label ANTES do fallback (para o cabeçalho)
+        from ui.statusbar import BOARD_BY_ID as _BID
+        board_label = _BID[raw_board_id]["label"] if raw_board_id in _BID else None
+
+        # Cabeçalho de comentário conforme Tarefa 15
+        from core.project_header import build_project_header
+        preamble = build_project_header(lang, board_label, name)
+
+        # Mapeia linguagem do wizard para o formato interno
+        lang_display = {"python": "Python", "c": "C", "ino": "C"}[lang]
+
+        # Board padrão quando auto-detectar
+        board_id = raw_board_id or {
+            "python": "rpi_pico", "c": "esp32", "ino": "arduino_r4_wifi"
+        }[lang]
+
+        self._settings.setValue("last_board_id", board_id)
         self._create_project_file(
-            filename = dlg.filename,
-            board_id = dlg.board_id,
-            language = dlg.language,
+            filename = filename,
+            board_id = board_id,
+            language = lang_display,
+            preamble = preamble,
         )
 
-    def _create_project_file(self, filename: str, board_id: str, language: str):
+    def _create_project_file(self, filename: str, board_id: str, language: str,
+                             preamble: str = ""):
         from ui.statusbar import BOARD_BY_ID as _BID
 
         name    = filename
@@ -447,9 +493,10 @@ class MainWindow(QMainWindow):
             name = f"{base}_{counter}{ext}"
             counter += 1
 
-        stub  = self._make_stub(board_id, language, name)
-        entry = FileEntry(name)
-        entry.set_plain(stub)
+        stub    = self._make_stub(board_id, language, name)
+        content = (preamble + stub) if preamble else stub
+        entry   = FileEntry(name)
+        entry.set_plain(content)
         self._files[name] = entry
         self._open_tabs.append(name)
         self._active = name
@@ -582,6 +629,9 @@ class MainWindow(QMainWindow):
         elif name.endswith((".c", ".h", ".ino", ".cpp")):
             self._editor.set_language("c")
             self._statusbar.set_language("C")
+        elif name.lower().endswith(".hex"):
+            self._editor.set_language("hex")
+            self._statusbar.set_language("HEX")
 
     def _show_welcome(self):
         """Exibe a tela inicial (sem projeto aberto)."""
@@ -644,6 +694,8 @@ class MainWindow(QMainWindow):
             return "python"
         if name.endswith((".c", ".h", ".cpp", ".ino")):
             return "c"
+        if name.lower().endswith(".hex"):
+            return "hex"
         return "none"
 
     def _load_editor(self, name: str):
@@ -656,7 +708,7 @@ class MainWindow(QMainWindow):
         self._editor.load_lines(entry.lines)
         self._editor.blockSignals(False)
         # Status bar
-        display = {"python": "Python", "c": "C", "none": "Text"}.get(lang, "Text")
+        display = {"python": "Python", "c": "C", "hex": "HEX", "none": "Text"}.get(lang, "Text")
         if "Makefile" in name:
             display = "Makefile"
         self._statusbar.set_language(display)
@@ -816,9 +868,10 @@ class MainWindow(QMainWindow):
             self._tabbar.add_tab(name)
         self._tabbar.set_active(name)
         self._load_editor(name)
-        # Modo leitura para arquivos .hex
+        # Modo leitura para arquivos .hex + banner de aviso
         is_hex = name.lower().endswith(".hex")
         self._editor.setReadOnly(is_hex)
+        self._hex_banner.setVisible(is_hex)
         if is_hex:
             self._bottom.log(f"'{name}' aberto em modo leitura (HEX binário).", "muted")
         # Atualiza recentes e mostra editor
@@ -909,10 +962,13 @@ class MainWindow(QMainWindow):
             if self._active:
                 self._load_editor(self._active)
                 self._tabbar.set_active(self._active)
-                self._editor.setReadOnly(self._active.lower().endswith(".hex"))
+                is_hex = self._active.lower().endswith(".hex")
+                self._editor.setReadOnly(is_hex)
+                self._hex_banner.setVisible(is_hex)
             else:
                 self._editor.clear()
                 self._editor.setReadOnly(False)
+                self._hex_banner.hide()
         self._update_recents_sidebar()
         if not self._open_tabs:
             self._show_welcome()
@@ -1289,7 +1345,7 @@ class MainWindow(QMainWindow):
         name = p.name
         if name not in self._files:
             try:
-                content = p.read_text(encoding="utf-8")
+                content = p.read_text(encoding="utf-8", errors="replace")
             except Exception as e:
                 self._bottom.log(f"Erro ao abrir '{name}': {e}", "err")
                 return

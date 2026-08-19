@@ -61,6 +61,9 @@ def build_menubar(parent) -> QMenuBar:
 
     # ── Arquivo ───────────────────────────────────────────────────────────────
     m_file = mb.addMenu("Arquivo")
+    a_new_project = m_file.addAction("Novo Projeto...")
+    a_new_project.setShortcut(QKeySequence("Ctrl+Shift+N"))
+    m_file.addSeparator()
     a_new   = m_file.addAction("Novo arquivo...")
     a_new.setShortcut(QKeySequence("Ctrl+N"))
     a_open  = m_file.addAction("Abrir arquivo...")
@@ -140,6 +143,7 @@ def build_menubar(parent) -> QMenuBar:
 
     # Referências às actions para conectar em main_window
     mb._actions = {
+        "new_project":  a_new_project,
         "new":          a_new,
         "open":         a_open,
         "save":         a_save,
