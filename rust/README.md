@@ -1,0 +1,61 @@
+# Alpha IDE em Rust
+
+Reconstrução da Alpha IDE (PyQt6) em Rust, com interface em **egui/eframe**.
+O resultado é um único executável nativo (`alpha-ide.exe`), que abre em
+menos de um segundo e não precisa de Python para a interface.
+
+A versão PyQt6 continua intacta na raiz do repositório. Esta pasta usa as
+mesmas `bibliotecas/` e `projetos/` da raiz.
+
+## Como compilar
+
+```
+cd rust
+cargo build --release
+```
+
+O executável fica em `rust/target/release/alpha-ide(.exe)`. Ele procura as
+pastas `bibliotecas/` e `projetos/` subindo a partir de onde está; para
+apontar outra pasta, defina `ALPHA_IDE_ROOT`.
+
+Gerar o `.exe` do Windows a partir do Linux:
+
+```
+rustup target add x86_64-pc-windows-gnu
+cargo build --release --target x86_64-pc-windows-gnu
+```
+
+Testes do núcleo (parser de HEX, plano de gravação do PIC, editor, realce):
+
+```
+cargo test --lib
+```
+
+## O que já funciona
+
+- Editor com abas, números de linha, realce de Python, C/Arduino e Verilog,
+  indentação automática, pares automáticos, Ctrl+D, Ctrl+/, Tab/Shift+Tab,
+  snippets (Tab) e completar (Ctrl+Espaço), localizar/substituir, ir para linha.
+- Projetos: assistente de novo projeto (alphaide.json, modelos por placa),
+  árvore do projeto, sketchbook, recentes, reabre os arquivos da última sessão.
+- **PIC18F4550**: compilação com XC8 (mesmas flags da versão Python,
+  BootStart lido do bootloader), gravação pelo bootloader HID mikroE
+  (INFO → BOOT → SYNC, mesma validação do .hex antes de apagar qualquer
+  coisa, sessão segurada, REBOOT) e cópia para o drive MSD.
+- **Pico / Pico 2**: MicroPython com `mpremote` (verificar e executar).
+- **ESP32 / S3 / C3 e UNO R4 WiFi**: `arduino-cli compile` e `upload`.
+- **Tang Nano 9K**: yosys + nextpnr-himbaechel + gowin_pack + openFPGALoader.
+- Detecção automática de placas (USB VID:PID, bootloader HID, drive MSD).
+- Monitor serial, plotter serial, terminal com saída colorida, aba de erros
+  com clique para ir à linha.
+- Bibliotecas (XC8 locais, arduino-cli, mpremote mip), formatador,
+  verificação das ferramentas instaladas, git somente leitura.
+- Assistente de IA local via Ollama.
+
+## O que ainda falta em relação à versão PyQt6
+
+- Transferência por Bluetooth para o Cardputer (Alpha-IDE-BT_Test).
+- Depurador, REPL interativo e gerenciador de arquivos da placa.
+- Sugestões de código da IA enquanto digita (só o chat foi portado).
+- Instalação de biblioteca a partir de .zip.
+- Ícone da janela.
