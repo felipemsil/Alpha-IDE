@@ -169,6 +169,8 @@ pub struct AlphaApp {
     log_filter: String,
     toasts: Vec<(logging::Entry, Instant)>,
     crash_notice: Option<PathBuf>,
+    /// Quadros desenhados; nos primeiros, pede a janela maximizada.
+    frames: u32,
     // Busca
     find_open: bool,
     find_text: String,
@@ -250,6 +252,7 @@ impl AlphaApp {
             log_filter: String::new(),
             toasts: vec![],
             crash_notice: logging::unseen_crash(),
+            frames: 0,
             serial_ending: LineEnding::Nl,
             serial_autoscroll: true,
             serial_timestamps: false,
@@ -1029,6 +1032,9 @@ impl AlphaApp {
         if pressed(ctrl, Key::J) {
             self.show_bottom = !self.show_bottom;
         }
+        if pressed(Modifiers::NONE, Key::F11) {
+            toggle_fullscreen(ctx);
+        }
         if pressed(Modifiers::NONE, Key::F3) {
             self.find_next(true);
         }
@@ -1150,6 +1156,16 @@ fn chrono_now() -> String {
     chrono::Local::now().format("%H:%M:%S%.3f").to_string()
 }
 
+/// Alterna a tela cheia sem bordas (F11); ao sair, volta maximizada.
+fn toggle_fullscreen(ctx: &egui::Context) {
+    let full = ctx.input(|i| i.viewport().fullscreen.unwrap_or(false));
+    ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(!full));
+    if full {
+        ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(true));
+    }
+    log::info!(target: "alpha_ide::app", "Tela cheia: {}", !full);
+}
+
 /// Manda uma linha da IDE para o log em arquivo, no nível do tipo da linha.
 fn forward_log(target: &str, text: &str, kind: Kind) {
     let text = text.trim_end();
@@ -1197,6 +1213,14 @@ fn apply_theme(ctx: &egui::Context) {
 impl eframe::App for AlphaApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        // Abre maximizada: alguns gerenciadores de janela ignoram o pedido feito
+        // antes de a janela aparecer, então repete nos primeiros quadros.
+        if self.frames < 3 {
+            self.frames += 1;
+            if !ctx.input(|i| i.viewport().fullscreen.unwrap_or(false)) {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(true));
+            }
+        }
         self.pump_channels(&ctx);
         self.shortcuts(&ctx);
         self.handle_close(&ctx);
@@ -1429,6 +1453,10 @@ impl AlphaApp {
             ui.menu_button("Exibir", |ui| {
                 ui.checkbox(&mut self.show_sidebar, "Painel lateral (Ctrl+B)");
                 ui.checkbox(&mut self.show_bottom, "Painel inferior (Ctrl+J)");
+                if ui.add(egui::Button::new("Tela cheia").shortcut_text("F11")).clicked() {
+                    toggle_fullscreen(ui.ctx());
+                    ui.close();
+                }
                 ui.horizontal(|ui| {
                     ui.label("Fonte do editor");
                     if ui.add(egui::Slider::new(&mut self.settings.font_size, 9.0..=28.0).step_by(1.0)).changed() {

@@ -90,3 +90,8 @@ Tudo o que a IDE faz vai para um arquivo de log por dia, em `%APPDATA%\AlphaIDE\
 Na tela: erros aparecem como aviso no canto inferior direito (com **Ver log**), e a aba **Log** mostra
 tudo com filtro por nível e por texto, **Abrir pasta dos logs** e **Copiar o que está visível**.
 Para reportar um problema, anexe o relatório (ou cole o texto copiado) na conversa.
+
+## Janela
+
+A IDE abre maximizada (ocupa a tela, com a barra de título). **F11** (ou `Exibir › Tela cheia`)
+alterna a tela cheia sem bordas; ao sair dela, a janela volta maximizada.

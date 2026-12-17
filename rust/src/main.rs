@@ -16,6 +16,8 @@ fn main() -> eframe::Result<()> {
         viewport: eframe::egui::ViewportBuilder::default()
             .with_title("Alpha IDE")
             .with_app_id("AlphaIDE.App")
+            // Abre maximizada (ocupa a tela, com barra de título); F11 alterna tela cheia.
+            .with_maximized(true)
             .with_inner_size([1280.0, 800.0])
             .with_min_inner_size([800.0, 500.0]),
         ..Default::default()
