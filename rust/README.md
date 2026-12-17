@@ -75,3 +75,18 @@ A gravação usa o [espflash](https://github.com/esp-rs/espflash) como bibliotec
 - **Voltar ao launcher**: apaga só o otadata, o app continua gravado.
 
 Se o Cardputer não entrar em modo de gravação, segure **G0** ao ligar.
+
+## Logs e erros
+
+Tudo o que a IDE faz vai para um arquivo de log por dia, em `%APPDATA%\AlphaIDE\logs`
+(no Linux, `~/.config/AlphaIDE/logs`):
+
+- `alpha-ide-AAAA-MM-DD.log`: log do dia; passando de 5 MB vira `.1.log`. Ficam os 14 mais recentes.
+- `falha-AAAAMMDD-HHMMSS.txt`: se a IDE quebrar, o erro, a pilha e as últimas linhas do log.
+  Na próxima abertura a IDE avisa e oferece **Copiar relatório**.
+- `relatorio-AAAAMMDD-HHMMSS.txt`: gerado pelo botão **Gerar relatório** (aba Log ou menu Ferramentas);
+  leva sistema, placa, portas e o log recente, sem chaves nem senhas, e já vai para a área de transferência.
+
+Na tela: erros aparecem como aviso no canto inferior direito (com **Ver log**), e a aba **Log** mostra
+tudo com filtro por nível e por texto, **Abrir pasta dos logs** e **Copiar o que está visível**.
+Para reportar um problema, anexe o relatório (ou cole o texto copiado) na conversa.

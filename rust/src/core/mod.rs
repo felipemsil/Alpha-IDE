@@ -6,6 +6,7 @@ pub mod edit;
 pub mod fpga;
 pub mod highlight;
 pub mod libraries;
+pub mod logging;
 pub mod mikroe;
 pub mod paths;
 pub mod pic18;

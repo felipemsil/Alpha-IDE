@@ -38,3 +38,10 @@ Serviço `a1fa0001-…`. Controle (escrita): `BEGIN <tamanho> <sha256> <nome.bin
 ou `CANCEL`. Dados (escrita sem resposta): pedaços de até MTU−3 bytes.
 Estado (notificação): `READY`, `ACK <bytes>` a cada 16 KB, `DONE <nome>`, `ERR <motivo>`.
 O remetente não manda mais de 16 KB sem receber um `ACK`.
+
+## Log
+
+O launcher escreve cada evento (partida e motivo, microSD, bateria, BLE, conferência e instalação de apps,
+erros) na serial USB a 115200 e em `/alpha/logs/launcher.log` no microSD (passando de 256 KB vira
+`launcher.old.log`). Na IDE, aba Cardputer → **Ver log do Cardputer** abre o monitor serial nessa porta.
+Se o Cardputer reiniciou por erro (panic, watchdog ou queda de tensão), o launcher mostra o motivo na tela ao ligar.

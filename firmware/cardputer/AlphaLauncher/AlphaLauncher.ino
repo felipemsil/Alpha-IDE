@@ -15,6 +15,7 @@
 #include "config.h"
 #include "installer.h"
 #include "ble_rx.h"
+#include "applog.h"
 
 // ───────────────────────── estado ─────────────────────────
 
@@ -148,7 +149,11 @@ static void mountSD() {
     SD.mkdir(DIR_ROOT);
     SD.mkdir(DIR_APPS);
     SD.mkdir(DIR_INBOX);
+    LOGI("sd", "microSD montado: %llu MB", SD.cardSize() / (1024ULL * 1024ULL));
+  } else {
+    LOGW("sd", "microSD nao montou (sem cartao ou formato errado)");
   }
+  logAttachSD(sdOk);
 }
 
 static void readBattery(bool force = false) {
@@ -446,6 +451,7 @@ static void onInstallProgress(uint32_t done, uint32_t total) {
 static void askInstall(const Entry &e) {
   File f = SD.open(e.path, FILE_READ);
   if (!f) {
+    LOGE("app", "nao abriu %s", e.path.c_str());
     modal = M_MESSAGE;
     modalText = "nao abriu o arquivo";
     return;
@@ -454,10 +460,12 @@ static void askInstall(const Entry &e) {
   f.close();
   modalEntry = e;
   if (!c.ok) {
+    LOGE("app", "%s recusado: %s", e.path.c_str(), c.error.c_str());
     modal = M_MESSAGE;
     modalText = c.error;
     return;
   }
+  LOGI("app", "%s conferido (%s, app %u bytes)", e.path.c_str(), c.merged ? "completo" : "app", (unsigned)c.appSize);
   modalText = c.merged ? "imagem completa: usa so o app" : "app do ESP32-S3 conferido";
   modal = M_CONFIRM_INSTALL;
 }
@@ -471,6 +479,7 @@ static void doInstall() {
     modalText = f ? c.error : "nao abriu o arquivo";
     return;
   }
+  LOGI("app", "instalando %s", modalEntry.path.c_str());
   bool wasBle = bleRunning();
   if (wasBle) bleStop();  // libera RAM e rádio durante a gravação
   modal = M_INSTALLING;
@@ -485,6 +494,8 @@ static void doInstall() {
     SD.remove(dst);
     SD.rename(modalEntry.path, dst);
   }
+  if (ok) LOGI("app", "instalado: %s", modalEntry.path.c_str());
+  else LOGE("app", "falha ao instalar %s: %s", modalEntry.path.c_str(), err.c_str());
   modal = ok ? M_INSTALLED : M_MESSAGE;
   modalText = err;
   loadApps();
@@ -632,6 +643,7 @@ static void splash() {
 }
 
 void setup() {
+  logBegin();
   auto cfg = M5.config();
   M5Cardputer.begin(cfg, true);
   M5Cardputer.Display.setRotation(1);
@@ -642,9 +654,16 @@ void setup() {
   uint32_t t = millis();
   mountSD();
   readBattery(true);
+  LOGI("boot", "Alpha Launcher iniciado; motivo: %s; bateria %d%%; heap livre %u", resetReasonText(), battPct,
+       (unsigned)ESP.getFreeHeap());
   loadApps();
   loadFiles();
   while (millis() - t < 900) delay(10);
+  if (resetWasError()) {  // mostra na tela que a última execução caiu
+    LOGE("boot", "reiniciou por %s", resetReasonText());
+    modal = M_MESSAGE;
+    modalText = String("reiniciou: ") + resetReasonText();
+  }
   dirty = true;
 }
 
@@ -653,6 +672,7 @@ void loop() {
   handleKeys(readKeys());
   bleLoop();
   readBattery();
+  logPoll();
   static BleState lastBle = BleState::Off;
   static uint32_t lastRx = 0, lastFrame = 0;
   const BleStatus &s = bleStatus();

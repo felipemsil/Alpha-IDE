@@ -1,6 +1,7 @@
 #include "ble_rx.h"
 #include "config.h"
 #include "installer.h"
+#include "applog.h"
 #include <NimBLEDevice.h>
 #include <SD.h>
 #include <freertos/stream_buffer.h>
@@ -38,6 +39,7 @@ static void failWith(const String &why) {
   if (tmpPath.length()) SD.remove(tmpPath);
   st.state = BleState::Error;
   st.message = why;
+  LOGE("ble", "recebimento falhou: %s", why.c_str());
   notifyState("ERR " + why);
 }
 
@@ -45,16 +47,21 @@ class ServerCB : public NimBLEServerCallbacks {
   void onConnect(NimBLEServer *s, NimBLEConnInfo &info) override {
     st.state = BleState::Connected;
     st.peer = String(info.getAddress().toString().c_str());
+    LOGI("ble", "conectado: %s", st.peer.c_str());
   }
   void onDisconnect(NimBLEServer *s, NimBLEConnInfo &info, int reason) override {
     if (st.state == BleState::Receiving) cancelPending = true;
     else if (st.state == BleState::Connected) st.state = BleState::Advertising;
+    LOGI("ble", "desconectado (motivo %d)", reason);
     st.peer = "";
     NimBLEDevice::startAdvertising();
   }
   uint32_t onPassKeyDisplay() override { return st.passkey; }
   void onAuthenticationComplete(NimBLEConnInfo &info) override {
-    if (!info.isEncrypted()) NimBLEDevice::getServer()->disconnect(info.getConnHandle());
+    if (!info.isEncrypted()) {
+      LOGW("ble", "pareamento recusado, desconectando");
+      NimBLEDevice::getServer()->disconnect(info.getConnHandle());
+    }
   }
 };
 
@@ -203,6 +210,7 @@ void bleLoop() {
     SD.rename(tmpPath, finalPath);
     st.state = BleState::Done;
     st.message = finalPath;
+    LOGI("ble", "recebido %s (%u bytes), SHA-256 ok", finalPath.c_str(), (unsigned)st.total);
     notifyState("DONE " + st.fileName);
   }
 }

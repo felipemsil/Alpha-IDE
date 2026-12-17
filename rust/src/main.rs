@@ -4,16 +4,14 @@
 mod app;
 
 fn main() -> eframe::Result<()> {
-    // Erros inesperados vão para alpha_ide_errors.log (como na versão PyQt6).
-    std::panic::set_hook(Box::new(|info| {
-        let log = alpha_ide::core::paths::config_dir().join("alpha_ide_errors.log");
-        let _ = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(log)
-            .and_then(|mut f| std::io::Write::write_all(&mut f, format!("{info}\n").as_bytes()));
-        eprintln!("{info}");
-    }));
+    // Log em arquivo, aba Log e relatório de falha (ver core/logging.rs).
+    alpha_ide::core::logging::init();
+    // Só em build de depuração: testa o relatório de falha.
+    #[cfg(debug_assertions)]
+    if std::env::var_os("ALPHA_IDE_TESTE_FALHA").is_some() {
+        log::warn!(target: "alpha_ide", "teste de falha pedido");
+        panic!("falha de teste pedida por ALPHA_IDE_TESTE_FALHA");
+    }
     let options = eframe::NativeOptions {
         viewport: eframe::egui::ViewportBuilder::default()
             .with_title("Alpha IDE")
@@ -23,5 +21,11 @@ fn main() -> eframe::Result<()> {
         ..Default::default()
     };
     let args: Vec<std::path::PathBuf> = std::env::args().skip(1).map(Into::into).collect();
-    eframe::run_native("Alpha IDE", options, Box::new(move |cc| Ok(Box::new(app::AlphaApp::new(cc, args)))))
+    let r = eframe::run_native("Alpha IDE", options, Box::new(move |cc| Ok(Box::new(app::AlphaApp::new(cc, args)))));
+    match &r {
+        Ok(()) => log::info!(target: "alpha_ide", "Alpha IDE fechada"),
+        Err(e) => log::error!(target: "alpha_ide", "A janela não abriu: {e}"),
+    }
+    log::logger().flush();
+    r
 }

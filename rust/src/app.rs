@@ -1,6 +1,7 @@
 //! Janela principal da Alpha IDE (egui).
 use alpha_ide::core::boards::{self, Lang};
 use alpha_ide::core::cardputer;
+use alpha_ide::core::logging;
 use alpha_ide::core::detect::DetectState;
 use alpha_ide::core::edit;
 use alpha_ide::core::highlight::{self, Syntax};
@@ -79,6 +80,7 @@ enum BottomTab {
     Plotter,
     Ai,
     Cardputer,
+    Log,
 }
 
 /// Estado da aba Cardputer (gravação pelo USB-C).
@@ -160,6 +162,13 @@ pub struct AlphaApp {
     serial_timestamps: bool,
     plotter: Plotter,
     cp: CardputerUi,
+    // Log da IDE
+    log_entries: Vec<logging::Entry>,
+    log_seq: u64,
+    log_level: log::Level,
+    log_filter: String,
+    toasts: Vec<(logging::Entry, Instant)>,
+    crash_notice: Option<PathBuf>,
     // Busca
     find_open: bool,
     find_text: String,
@@ -235,6 +244,12 @@ impl AlphaApp {
                 sketch: cardputer::find_launcher_sketch().map(|p| p.display().to_string()).unwrap_or_default(),
                 ..Default::default()
             },
+            log_entries: vec![],
+            log_seq: 0,
+            log_level: log::Level::Info,
+            log_filter: String::new(),
+            toasts: vec![],
+            crash_notice: logging::unseen_crash(),
             serial_ending: LineEnding::Nl,
             serial_autoscroll: true,
             serial_timestamps: false,
@@ -279,7 +294,9 @@ impl AlphaApp {
     // ───────────── Terminal ─────────────
 
     fn log(&mut self, text: impl Into<String>, kind: Kind) {
-        for l in text.into().split('\n') {
+        let text = text.into();
+        forward_log("alpha_ide::app", &text, kind);
+        for l in text.split('\n') {
             self.terminal.push(Line::new(l, kind));
         }
         if self.terminal.len() > MAX_TERMINAL_LINES {
@@ -292,6 +309,7 @@ impl AlphaApp {
         let mut got = false;
         while let Ok(l) = self.log_rx.try_recv() {
             got = true;
+            forward_log(logging::TARGET_OUTPUT, &l.text, l.kind);
             if l.to_errors {
                 self.errors.push(l.clone());
                 self.mark_error_line(&l.text);
@@ -399,6 +417,28 @@ impl AlphaApp {
                 }
             }
         }
+        // Log da IDE e avisos de erro na tela
+        let new = logging::since(self.log_seq);
+        if let Some(last) = new.last() {
+            self.log_seq = last.seq;
+            self.log_entries.extend(new);
+            if self.log_entries.len() > 5000 {
+                let n = self.log_entries.len() - 5000;
+                self.log_entries.drain(..n);
+            }
+            got = true;
+        }
+        for e in logging::take_toasts() {
+            got = true;
+            if !self.toasts.iter().any(|(t, _)| t.msg == e.msg) {
+                self.toasts.push((e, Instant::now()));
+            }
+        }
+        if self.toasts.len() > 4 {
+            let n = self.toasts.len() - 4;
+            self.toasts.drain(..n);
+        }
+        self.toasts.retain(|(_, t)| t.elapsed() < Duration::from_secs(12));
         // Cardputer
         let cp_events: Vec<cardputer::Event> = self.cp.rx.as_ref().map(|rx| rx.try_iter().collect()).unwrap_or_default();
         for e in cp_events {
@@ -409,7 +449,7 @@ impl AlphaApp {
             ctx.request_repaint();
         }
         // Threads em atividade: repinta periodicamente para ler os canais.
-        let busy = self.running.is_some() || self.hid.is_some() || self.serial.is_some() || self.ai_rx.is_some() || self.hid_wait_until.is_some() || self.cp.rx.is_some();
+        let busy = self.running.is_some() || self.hid.is_some() || self.serial.is_some() || self.ai_rx.is_some() || self.hid_wait_until.is_some() || self.cp.rx.is_some() || !self.toasts.is_empty();
         ctx.request_repaint_after(Duration::from_millis(if busy { 50 } else { 500 }));
     }
 
@@ -1107,9 +1147,30 @@ fn is_code(p: &Path) -> bool {
 }
 
 fn chrono_now() -> String {
-    let d = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
-    let s = d.as_secs();
-    format!("{:02}:{:02}:{:02}.{:03}", (s / 3600) % 24, (s / 60) % 60, s % 60, d.subsec_millis())
+    chrono::Local::now().format("%H:%M:%S%.3f").to_string()
+}
+
+/// Manda uma linha da IDE para o log em arquivo, no nível do tipo da linha.
+fn forward_log(target: &str, text: &str, kind: Kind) {
+    let text = text.trim_end();
+    if text.is_empty() {
+        return;
+    }
+    match kind {
+        Kind::Err => log::error!(target: target, "{text}"),
+        Kind::Warn => log::warn!(target: target, "{text}"),
+        Kind::Muted => log::debug!(target: target, "{text}"),
+        _ => log::info!(target: target, "{text}"),
+    }
+}
+
+fn level_color(l: log::Level) -> Color32 {
+    match l {
+        log::Level::Error => TERM_ERR,
+        log::Level::Warn => TERM_WARN,
+        log::Level::Info => TEXT_MAIN,
+        _ => TERM_MUTED,
+    }
 }
 
 fn kind_color(k: Kind) -> Color32 {
@@ -1170,6 +1231,8 @@ impl eframe::App for AlphaApp {
             .show(ui, |ui| self.central(ui));
 
         self.windows(&ctx);
+        self.toasts_ui(&ctx);
+        self.crash_window(&ctx);
     }
 
     fn on_exit(&mut self) {
@@ -1339,6 +1402,15 @@ impl AlphaApp {
                 if ui.add(egui::Button::new("Cardputer (USB-C)").shortcut_text("Ctrl+Shift+K")).clicked() {
                     self.show_bottom = true;
                     self.bottom_tab = BottomTab::Cardputer;
+                    ui.close();
+                }
+                if ui.button("Log da IDE").clicked() {
+                    self.show_bottom = true;
+                    self.bottom_tab = BottomTab::Log;
+                    ui.close();
+                }
+                if ui.button("Gerar relatório de erro").clicked() {
+                    self.make_report(ui.ctx());
                     ui.close();
                 }
                 if ui.button("Verificar ferramentas instaladas").clicked() {
@@ -1896,6 +1968,7 @@ impl AlphaApp {
                 (BottomTab::Plotter, "Plotter".to_string()),
                 (BottomTab::Ai, "Assistente IA".to_string()),
                 (BottomTab::Cardputer, "Cardputer".to_string()),
+                (BottomTab::Log, "Log".to_string()),
             ];
             for (t, label) in tabs {
                 let sel = self.bottom_tab == t;
@@ -1913,6 +1986,7 @@ impl AlphaApp {
                         BottomTab::Plotter => self.plotter.clear(),
                         BottomTab::Ai => self.ai_history.clear(),
                         BottomTab::Cardputer => self.cp.log.clear(),
+                        BottomTab::Log => self.log_entries.clear(),
                     }
                 }
             });
@@ -1944,6 +2018,7 @@ impl AlphaApp {
             BottomTab::Plotter => self.plotter_tab(ui),
             BottomTab::Ai => self.ai_tab(ui),
             BottomTab::Cardputer => self.cardputer_tab(ui),
+            BottomTab::Log => self.log_tab(ui),
         }
     }
 
@@ -2011,6 +2086,173 @@ impl AlphaApp {
         });
     }
 
+    // ───────────── Log da IDE, avisos e relatório ─────────────
+
+    fn report_context(&self) -> String {
+        let doc = self.docs.get(self.active).and_then(|d| d.path.as_ref()).map(|p| p.display().to_string());
+        let ports: Vec<String> = self.det.ports.iter().map(|p| format!("{} ({})", p.name, p.desc)).collect();
+        format!(
+            "Placa: {}\nPorta: {}\nPortas vistas: {}\nCardputer: porta {}, arquivo {}\nArquivo aberto: {}\nTarefa em andamento: {}\nMonitor serial: {}",
+            self.settings.board_id,
+            self.port.as_deref().unwrap_or("nenhuma"),
+            if ports.is_empty() { "nenhuma".into() } else { ports.join(", ") },
+            self.cp.port.as_deref().unwrap_or("nenhuma"),
+            if self.cp.file.is_empty() { "nenhum" } else { &self.cp.file },
+            doc.unwrap_or_else(|| "nenhum".into()),
+            self.running.as_ref().map(|r| r.tag.as_str()).unwrap_or("nenhuma"),
+            self.serial.as_ref().map(|s| s.port.as_str()).unwrap_or("fechado"),
+        )
+    }
+
+    fn make_report(&mut self, ctx: &egui::Context) {
+        match logging::make_report(&self.report_context()) {
+            Ok(p) => {
+                if let Ok(t) = std::fs::read_to_string(&p) {
+                    ctx.copy_text(t);
+                }
+                self.log(
+                    format!("Relatório salvo em {} e copiado. Anexe o arquivo (ou cole o texto) na conversa.", p.display()),
+                    Kind::Ok,
+                );
+            }
+            Err(e) => self.log(format!("Não consegui salvar o relatório: {e}"), Kind::Err),
+        }
+    }
+
+    fn log_tab(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| {
+            ui.label("Mostrar:");
+            let levels = [
+                (log::Level::Error, "Só erros"),
+                (log::Level::Warn, "Erros e avisos"),
+                (log::Level::Info, "Normal"),
+                (log::Level::Debug, "Tudo (depuração)"),
+            ];
+            let cur = levels.iter().find(|l| l.0 == self.log_level).map(|l| l.1).unwrap_or("Normal");
+            egui::ComboBox::from_id_salt("log_level").selected_text(cur).show_ui(ui, |ui| {
+                for (l, name) in levels {
+                    ui.selectable_value(&mut self.log_level, l, name);
+                }
+            });
+            ui.add(TextEdit::singleline(&mut self.log_filter).desired_width(200.0).hint_text("filtrar..."));
+            if ui.button("Abrir pasta dos logs").clicked() {
+                logging::open_folder(&logging::log_dir());
+            }
+            if ui.button("Copiar o que está visível").clicked() {
+                let txt = self.visible_log().iter().map(|e| e.line()).collect::<Vec<_>>().join("\n");
+                ui.ctx().copy_text(txt);
+            }
+            if ui.add(egui::Button::new(RichText::new("Gerar relatório").color(TEXT_WHITE)).fill(ACCENT)).clicked() {
+                let ctx = ui.ctx().clone();
+                self.make_report(&ctx);
+            }
+            ui.label(RichText::new(logging::today_file().display().to_string()).color(TEXT_DIM).size(11.0));
+        });
+        ui.separator();
+        let rows = self.visible_log();
+        egui::ScrollArea::both().id_salt("ide_log").auto_shrink([false, false]).stick_to_bottom(true).show_rows(
+            ui,
+            16.0,
+            rows.len(),
+            |ui, range| {
+                for e in &rows[range] {
+                    let t = format!("{} {:<5} {}", &e.time[11..], e.level, e.msg);
+                    ui.add(egui::Label::new(RichText::new(t).monospace().size(12.0).color(level_color(e.level))).extend())
+                        .on_hover_text(&e.target);
+                }
+            },
+        );
+    }
+
+    fn visible_log(&self) -> Vec<logging::Entry> {
+        let f = self.log_filter.to_lowercase();
+        self.log_entries
+            .iter()
+            .filter(|e| e.level <= self.log_level)
+            .filter(|e| f.is_empty() || e.msg.to_lowercase().contains(&f) || e.target.contains(&f))
+            .cloned()
+            .collect()
+    }
+
+    /// Erros como avisos no canto da tela, com atalho para o log.
+    fn toasts_ui(&mut self, ctx: &egui::Context) {
+        let mut close = None;
+        let mut open_log = false;
+        for (i, (e, _)) in self.toasts.iter().enumerate().rev() {
+            let n = self.toasts.len() - 1 - i;
+            egui::Area::new(egui::Id::unique(("toast", e.seq)))
+                .anchor(egui::Align2::RIGHT_BOTTOM, [-16.0, -40.0 - n as f32 * 86.0])
+                .order(egui::Order::Foreground)
+                .show(ctx, |ui| {
+                    egui::Frame::new()
+                        .fill(BG_TOPBAR)
+                        .stroke(egui::Stroke::new(1.0, TERM_ERR))
+                        .corner_radius(6.0)
+                        .inner_margin(egui::Margin::same(10))
+                        .show(ui, |ui| {
+                            ui.set_max_width(380.0);
+                            ui.horizontal(|ui| {
+                                ui.label(RichText::new("Erro").strong().color(TERM_ERR));
+                                ui.label(RichText::new(&e.time[11..19]).color(TEXT_DIM).size(11.0));
+                                ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                                    if ui.small_button("×").clicked() {
+                                        close = Some(i);
+                                    }
+                                    if ui.small_button("Ver log").clicked() {
+                                        open_log = true;
+                                        close = Some(i);
+                                    }
+                                });
+                            });
+                            let msg: String = e.msg.chars().take(220).collect();
+                            ui.label(RichText::new(msg).color(TEXT_MAIN));
+                        });
+                });
+        }
+        if let Some(i) = close {
+            self.toasts.remove(i);
+        }
+        if open_log {
+            self.show_bottom = true;
+            self.bottom_tab = BottomTab::Log;
+            self.log_level = log::Level::Warn;
+        }
+    }
+
+    /// Aviso, na abertura, de que a IDE fechou com erro da última vez.
+    fn crash_window(&mut self, ctx: &egui::Context) {
+        let Some(path) = self.crash_notice.clone() else { return };
+        let mut open = true;
+        let mut done = false;
+        egui::Window::new("A IDE fechou com erro da última vez")
+            .min_width(460.0)
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+            .open(&mut open)
+            .show(ctx, |ui| {
+                ui.label("Um relatório com o erro e o log daquele momento foi salvo em:");
+                ui.label(RichText::new(path.display().to_string()).monospace().color(TEXT_DIM));
+                ui.label("Para eu corrigir, anexe esse arquivo na conversa ou cole o texto copiado.");
+                ui.horizontal(|ui| {
+                    if ui.add(egui::Button::new(RichText::new("Copiar relatório").color(TEXT_WHITE)).fill(ACCENT)).clicked() {
+                        if let Ok(t) = std::fs::read_to_string(&path) {
+                            ui.ctx().copy_text(t);
+                        }
+                    }
+                    if ui.button("Abrir pasta").clicked() {
+                        logging::open_folder(&logging::log_dir());
+                    }
+                    if ui.button("Fechar").clicked() {
+                        done = true;
+                    }
+                });
+            });
+        if !open || done {
+            self.crash_notice = None;
+        }
+    }
+
     // ───────────── Cardputer (USB-C) ─────────────
 
     fn cp_log(&mut self, text: impl Into<String>, kind: Kind) {
@@ -2069,6 +2311,25 @@ impl AlphaApp {
                     Err(m) => self.cp_log(m, Kind::Err),
                 }
             }
+        }
+    }
+
+    fn cp_open_serial_log(&mut self) {
+        let Some(port) = self.cp.port.clone() else {
+            self.cp_log("Nenhuma porta do Cardputer encontrada.", Kind::Err);
+            return;
+        };
+        self.serial = None;
+        self.port = Some(port.clone());
+        self.settings.serial_baud = 115_200;
+        match SerialConn::open(&port, 115_200) {
+            Ok(s) => {
+                self.serial_lines.push(format!("[log do Cardputer em {port} @ 115200]"));
+                self.serial = Some(s);
+                self.show_bottom = true;
+                self.bottom_tab = BottomTab::Serial;
+            }
+            Err(e) => self.cp_log(format!("Não abri {port}: {e}"), Kind::Err),
         }
     }
 
@@ -2209,6 +2470,13 @@ impl AlphaApp {
             }
             if ui.add_enabled(!busy, egui::Button::new("Ler informações")).clicked() {
                 self.cp_start(cardputer::Job::Info);
+            }
+            if ui
+                .add_enabled(!busy, egui::Button::new("Ver log do Cardputer"))
+                .on_hover_text("Abre o monitor serial a 115200: o launcher escreve o log ali (e em /alpha/logs no microSD)")
+                .clicked()
+            {
+                self.cp_open_serial_log();
             }
         });
         if let Some((stage, cur, total)) = &self.cp.progress {
