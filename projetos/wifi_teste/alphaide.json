@@ -1,0 +1,6 @@
+{
+  "nome": "wifi_teste",
+  "linguagem": "c",
+  "placa": "pic18f4550",
+  "bootloader": "mikroe_hid"
+}

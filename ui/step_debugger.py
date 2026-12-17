@@ -154,7 +154,7 @@ class StepDebugger(QWidget):
             elif line.startswith("__DONE__"):
                 pass
             elif line:
-                self._log(line, "#e87060")
+                self._log(line, "#6B1414")
 
     def _on_finished(self, code: int):
         self._running = False

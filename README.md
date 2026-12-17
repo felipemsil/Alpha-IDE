@@ -26,7 +26,7 @@ A interface é dividida em quatro áreas principais:
 
 2. **Editor de Código:**
    - Suporte a múltiplas abas.
-   - Salvamento automático (Autosave) a cada 10 minutos.
+   - Salvamento manual com `Ctrl+S` ou `Ctrl+Shift+S` (todos os arquivos).
    - Indicador de alterações não salvas (ponto na aba).
 
 3. **Painel Inferior (Bottom Panel):**

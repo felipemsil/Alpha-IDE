@@ -18,7 +18,7 @@ class SerialPlotter(QWidget):
     """
 
     MAX_POINTS = 200
-    COLORS     = ["#e8720c", "#5aaaee", "#6dba6d", "#c586c0",
+    COLORS     = ["#6B1414", "#5aaaee", "#6dba6d", "#c586c0",
                   "#dcdcaa", "#4ec9b0", "#ce9178", "#ff6666"]
     GRID_COLOR = "#2a2a2a"
     BG_COLOR   = "#111111"

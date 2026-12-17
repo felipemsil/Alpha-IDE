@@ -29,9 +29,12 @@ class FileEntry:
         )
 
     def set_plain(self, text: str):
-        """Carrega texto sem highlighting (arquivos importados)."""
-        self.lines = [[Token(l or " ")] for l in text.split("\n")]
-        self.modified = True
+        """Carrega texto sem highlighting (arquivos importados).
+
+        Não altera `modified`: quem sabe se o texto difere do disco é o chamador
+        (a MainWindow acompanha isso pelo undo stack do editor).
+        """
+        self.lines = [[Token(l)] for l in text.split("\n")]
 
 
 def _tok(t: str, cls: str = "") -> Token:

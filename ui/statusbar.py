@@ -1,9 +1,9 @@
 """
 ui/statusbar.py — Barra de status inferior.
-Fundo escuro com detalhes em laranja.
+Fundo preto com detalhes na cor de destaque da IDE.
 
 Contém:
-  _BoardButton  — seletor de placa (OrangePi 4 Pro, Raspberry Pi Pico, ...)
+  _BoardButton  — seletor de placa (Raspberry Pi Pico, ESP32, ...)
   _LangButton   — seletor de linguagem (Python, C)
   StatusBar     — widget principal
 """
@@ -11,25 +11,16 @@ Contém:
 from PyQt6.QtWidgets import QWidget, QHBoxLayout, QLabel, QFrame, QMenu
 from PyQt6.QtCore import Qt, pyqtSignal
 from PyQt6.QtGui import QCursor, QIcon
-from core.theme import BG_BOTTOM, ACCENT, TEXT_STATUS
+from core.theme import BG_STATUSBAR, ACCENT, TEXT_STATUS
 
 # ── Definição de placas ───────────────────────────────────────────────────────
 BOARDS = [
-    {
-        "id":       "orangepi4pro",
-        "label":    "Orange Pi 4 Pro",
-        "chip":     "RK3399",
-        "icon":     "🟠",
-        "lang":     "Python",
-        "gpio_map": True,
-    },
     {
         "id":       "rpi_pico",
         "label":    "Raspberry Pi Pico",
         "chip":     "RP2040",
         "icon":     "🫐",
         "lang":     "Python",
-        "gpio_map": False,
     },
     {
         "id":       "rpi_pico2",
@@ -37,7 +28,6 @@ BOARDS = [
         "chip":     "RP2350",
         "icon":     "🫐",
         "lang":     "Python",
-        "gpio_map": False,
     },
     {
         "id":       "esp32",
@@ -45,7 +35,6 @@ BOARDS = [
         "chip":     "Xtensa LX6",
         "icon":     "⚡",
         "lang":     "C",
-        "gpio_map": False,
     },
     {
         "id":       "esp32s3",
@@ -53,7 +42,6 @@ BOARDS = [
         "chip":     "Xtensa LX7",
         "icon":     "⚡",
         "lang":     "C",
-        "gpio_map": False,
     },
     {
         "id":       "esp32c3",
@@ -61,7 +49,6 @@ BOARDS = [
         "chip":     "RISC-V",
         "icon":     "⚡",
         "lang":     "C",
-        "gpio_map": False,
     },
     {
         "id":       "arduino_r4_wifi",
@@ -69,7 +56,6 @@ BOARDS = [
         "chip":     "RA4M1 + ESP32-S3",
         "icon":     "🔵",
         "lang":     "C",
-        "gpio_map": False,
     },
     {
         "id":       "pic18f4550",
@@ -77,7 +63,6 @@ BOARDS = [
         "chip":     "PIC18F4550",
         "icon":     "🔴",
         "lang":     "C",
-        "gpio_map": False,
     },
 ]
 
@@ -98,12 +83,14 @@ _MENU_QSS = (
 # ── Seletor de placa ──────────────────────────────────────────────────────────
 class _BoardButton(QLabel):
     board_changed = pyqtSignal(dict)   # emite o dict da placa escolhida
+    remap_port    = pyqtSignal()       # clique direito → "Trocar placa desta porta..."
 
     def __init__(self, parent=None):
         super().__init__(parent)
         self._board = DEFAULT_BOARD
+        self._remap_enabled = False
         self.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.setToolTip("Clique para trocar a placa alvo")
+        self.setToolTip("Clique para trocar a placa alvo  |  Botão direito para reatribuir porta")
         self._refresh()
 
     def _refresh(self):
@@ -115,6 +102,9 @@ class _BoardButton(QLabel):
         )
 
     def mousePressEvent(self, e):
+        if e.button() == Qt.MouseButton.RightButton:
+            self._show_context_menu()
+            return
         if e.button() != Qt.MouseButton.LeftButton:
             return
         menu = QMenu(self)
@@ -129,6 +119,18 @@ class _BoardButton(QLabel):
             self._board = BOARD_BY_ID[chosen.data()]
             self._refresh()
             self.board_changed.emit(self._board)
+
+    def _show_context_menu(self):
+        if not self._remap_enabled:
+            return
+        menu = QMenu(self)
+        menu.setStyleSheet(_MENU_QSS)
+        act = menu.addAction("🔄  Trocar placa desta porta...")
+        if menu.exec(QCursor.pos()) == act:
+            self.remap_port.emit()
+
+    def set_remap_enabled(self, enabled: bool):
+        self._remap_enabled = enabled
 
     def set_board(self, board_id: str):
         if board_id in BOARD_BY_ID:
@@ -190,12 +192,17 @@ class _LangButton(QLabel):
 class StatusBar(QWidget):
     board_changed    = pyqtSignal(dict)
     language_changed = pyqtSignal(str)
+    remap_port       = pyqtSignal()   # forwarded de _BoardButton.remap_port
 
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setFixedHeight(22)
+        self.setObjectName("ideStatusBar")
+        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         self.setStyleSheet(
-            f"background: {BG_BOTTOM}; border-top: 1px solid #1e1e1e;"
+            f"QWidget#ideStatusBar {{ background: {BG_STATUSBAR};"
+            " border-top: 1px solid #1e1e1e; }"
+            "QWidget#ideStatusBar QLabel { background: transparent; }"
         )
 
         lay = QHBoxLayout(self)
@@ -221,8 +228,9 @@ class StatusBar(QWidget):
         # Seletor de placa (à esquerda, destaque)
         self._board_btn = _BoardButton(self)
         self._board_btn.board_changed.connect(self._on_board_changed)
+        self._board_btn.remap_port.connect(self.remap_port)
 
-        self._conn   = _lbl("Conectado")
+        self._conn   = _lbl("Desconectado")
         self._save   = _lbl("Salvo")
         self._lang   = _LangButton(self)
         self._lang.language_changed.connect(self.language_changed)
@@ -237,6 +245,9 @@ class StatusBar(QWidget):
         lay.addWidget(self._lang)
         lay.addWidget(_sep())
         lay.addWidget(self._cursor)
+
+        # Estado inicial: nenhum dispositivo físico detectado ainda
+        self.set_connection(False)
 
     def _on_board_changed(self, board: dict):
         # Força linguagem da placa
@@ -266,6 +277,14 @@ class StatusBar(QWidget):
     def set_language(self, lang: str):
         self._lang.set_language(lang)
 
+    def set_remap_port_enabled(self, enabled: bool):
+        """Habilita/desabilita a opção 'Trocar placa desta porta' no botão de placa."""
+        self._board_btn.set_remap_enabled(enabled)
+
     @property
     def current_board(self) -> dict:
         return self._board_btn.current_board
+
+    @property
+    def current_language(self) -> str:
+        return self._lang._current

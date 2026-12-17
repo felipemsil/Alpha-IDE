@@ -1,5 +1,5 @@
 """
-ui/menubar.py — Barra de menu superior customizada (topbar #111).
+ui/menubar.py — Barra de menu superior preta.
 Usa QMenuBar nativo estilizado para se parecer com o HTML.
 """
 
@@ -7,12 +7,12 @@ from PyQt6.QtWidgets import QMenuBar, QMenu
 from PyQt6.QtGui import QAction, QKeySequence
 from PyQt6.QtCore import pyqtSignal, Qt
 
-from core.theme import BG_TOPBAR, BORDER, TEXT_DIM, ACCENT
+from core.theme import BG_WINDOWBAR, BORDER, TEXT_DIM, ACCENT
 
 
 MENUBAR_QSS = f"""
 QMenuBar {{
-    background: {BG_TOPBAR};
+    background: {BG_WINDOWBAR};
     color: #bbbbbb;
     border-bottom: 1px solid {BORDER};
     font-size: 12px;
@@ -62,10 +62,9 @@ def build_menubar(parent) -> QMenuBar:
     # ── Arquivo ───────────────────────────────────────────────────────────────
     m_file = mb.addMenu("Arquivo")
     a_new_project = m_file.addAction("Novo Projeto...")
-    a_new_project.setShortcut(QKeySequence("Ctrl+Shift+N"))
+    a_new_project.setShortcut(QKeySequence("Ctrl+N"))
     m_file.addSeparator()
-    a_new   = m_file.addAction("Novo arquivo...")
-    a_new.setShortcut(QKeySequence("Ctrl+N"))
+    a_new   = m_file.addAction("Novo arquivo no projeto...")
     a_open  = m_file.addAction("Abrir arquivo...")
     a_open.setShortcut(QKeySequence("Ctrl+O"))
     m_file.addSeparator()
@@ -89,8 +88,8 @@ def build_menubar(parent) -> QMenuBar:
     a_find = m_edit.addAction("Localizar")
     a_find.setShortcut(QKeySequence("Ctrl+F"))
 
-    # ── GPIO / Script ─────────────────────────────────────────────────────────
-    m_gpio = mb.addMenu("GPIO")
+    # ── Debug / Script ────────────────────────────────────────────────────────
+    m_gpio = mb.addMenu("Debug")
     a_run_script  = m_gpio.addAction("Executar script")
     a_run_script.setShortcut(QKeySequence("Ctrl+E"))
     a_stop_script = m_gpio.addAction("Parar execução")
@@ -114,7 +113,6 @@ def build_menubar(parent) -> QMenuBar:
     a_tmpl_pic_usb      = m_pic.addAction("USB CDC — Serial virtual")
     a_tmpl_pic_isr      = m_pic.addAction("Interrupções remapeadas")
     m_gpio.addSeparator()
-    a_gpio_map     = m_gpio.addAction("Mapa de pinos")
     a_debug        = m_gpio.addAction("Depurar (pdb)...")
     a_debug.setShortcut(QKeySequence("F6"))
     m_gpio.addSeparator()
@@ -122,6 +120,7 @@ def build_menubar(parent) -> QMenuBar:
     m_gpio.addSeparator()
     a_pic_upload_hex  = m_gpio.addAction("Upload .hex → PIC18F4550...")
     a_pic_upload_hex.setShortcut(QKeySequence("Ctrl+U"))
+    a_pic_hid_reboot  = m_gpio.addAction("Reiniciar PIC (sem gravar)")
     a_pic_check_tools = m_gpio.addAction("Verificar ferramentas PIC18 (XC8/pk2cmd)")
 
     # ── Ferramentas ───────────────────────────────────────────────────────────
@@ -130,18 +129,27 @@ def build_menubar(parent) -> QMenuBar:
     a_fmt.setShortcut(QKeySequence("Ctrl+T"))
     m_tools.addSeparator()
     a_lib_mgr = m_tools.addAction("Gerenciador de Bibliotecas...")
+    m_add_lib = m_tools.addMenu("Adicionar biblioteca")
     a_lib_mgr.setShortcut(QKeySequence("Ctrl+Shift+I"))
     a_board_mgr = m_tools.addAction("Gerenciador de Placas...")
     a_board_mgr.setShortcut(QKeySequence("Ctrl+Shift+B"))
     a_serial = m_tools.addAction("Monitor serial")
     a_serial.setShortcut(QKeySequence("Ctrl+Shift+M"))
     a_plotter = m_tools.addAction("Plotter serial")
+    m_tools.addSeparator()
+    a_ai_chat = m_tools.addAction("Assistente local (Qwen)")
+    a_ai_chat.setShortcut(QKeySequence("Ctrl+Alt+A"))
+
+    m_git = mb.addMenu("Git")
+    a_git = m_git.addAction("Controle de versões…")
+    a_git.setShortcut(QKeySequence("Ctrl+Alt+G"))
 
     # ── Ajuda ─────────────────────────────────────────────────────────────────
     m_help = mb.addMenu("Ajuda")
     m_help.addAction("Sobre")
 
     # Referências às actions para conectar em main_window
+    mb._menus = {"add_lib": m_add_lib}
     mb._actions = {
         "new_project":  a_new_project,
         "new":          a_new,
@@ -158,10 +166,11 @@ def build_menubar(parent) -> QMenuBar:
         "lib_manager":  a_lib_mgr,
         "board_manager": a_board_mgr,
         "plotter":      a_plotter,
+        "ai_chat":      a_ai_chat,
+        "git_versions": a_git,
         "run_script":   a_run_script,
         "stop_script":  a_stop_script,
         "debug":        a_debug,
-        "gpio_map":     a_gpio_map,
         "install_blk":  a_install_blk,
         "tmpl_esp32_blink":  a_tmpl_esp32_blink,
         "tmpl_esp32_gpio":   a_tmpl_esp32_gpio,
@@ -177,6 +186,7 @@ def build_menubar(parent) -> QMenuBar:
         "tmpl_pic_usb":      a_tmpl_pic_usb,
         "tmpl_pic_isr":      a_tmpl_pic_isr,
         "pic_upload_hex":    a_pic_upload_hex,
+        "pic_hid_reboot":    a_pic_hid_reboot,
         "pic_check_tools":   a_pic_check_tools,
     }
     return mb

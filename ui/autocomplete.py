@@ -14,7 +14,7 @@ API_DOCS = {
     "GPIO.input":         "GPIO.input(pin) -> int\nLê o nível lógico do pino.",
     "GPIO.cleanup":       "GPIO.cleanup()\nLibera todos os pinos configurados.",
     "GPIO.setmode":       "GPIO.setmode(mode)\nDefine modo de numeração (BCM / BOARD / SUNXI).",
-    "GPIO.setboard":      "GPIO.setboard(board)\nSeleciona a placa Orange Pi.",
+    "GPIO.setboard":      "GPIO.setboard(board)\nSeleciona a placa GPIO alvo.",
     "GPIO.add_event_detect": "GPIO.add_event_detect(pin, edge, callback, bouncetime)\nDetecção de borda.",
     "machine.Pin":        "machine.Pin(id, mode, pull)\nControla pino GPIO no MicroPython.",
     "machine.PWM":        "machine.PWM(pin, freq, duty)\nPWM por software no MicroPython.",
@@ -43,7 +43,7 @@ MODULE_COMPLETIONS: dict[str, list[tuple[str, str]]] = {
         ("GPIO.cleanup()",                       "Libera todos os pinos"),
         ("GPIO.setmode(GPIO.BCM)",               "Modo BCM"),
         ("GPIO.setmode(GPIO.BOARD)",             "Modo BOARD"),
-        ("GPIO.setboard(GPIO.FOUR_PRO)",         "Seleciona Orange Pi 4 Pro"),
+        ("GPIO.setboard(GPIO.FOUR_PRO)",         "Seleciona board GPIO"),
         ("GPIO.add_event_detect(pin, GPIO.RISING, callback)", "Detecção de borda"),
         ("GPIO.PWM(pin, freq)",                  "Cria objeto PWM"),
         ("GPIO.BCM",                             "Constante BCM"),
@@ -101,11 +101,11 @@ class CompletionPopup(QListWidget):
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        self.setWindowFlags(
-            Qt.WindowType.Popup |
-            Qt.WindowType.FramelessWindowHint |
-            Qt.WindowType.NoDropShadowWindowHint
-        )
+        # Widget filho: não ativa uma janela nativa nem captura a digitação.
+        self.setWindowFlags(Qt.WindowType.Widget)
+        self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
+        self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.hide()
         self.setStyleSheet("""
             QListWidget {
                 background: #1e1e1e;
@@ -126,13 +126,36 @@ class CompletionPopup(QListWidget):
         self.setMaximumHeight(200)
         self.setFixedWidth(320)
         self.itemActivated.connect(self._on_select)
+        self.itemClicked.connect(self._on_select)
         self.currentItemChanged.connect(self._on_hover)
 
     def _on_select(self, item: QListWidgetItem):
         data = item.data(Qt.ItemDataRole.UserRole)
+        self.hide()
         if data:
             self.item_selected.emit(data["insert"], data["type"])
-        self.hide()
+
+    def populate_symbols(self, prefix, symbols, doc_words, snippets=None):
+        self.clear()
+        for name, snippet in (snippets or {}).items():
+            if name.startswith(prefix):
+                item = QListWidgetItem(f"{name}    {snippet['desc']}")
+                item.setForeground(QColor("#dcdcaa"))
+                item.setData(Qt.ItemDataRole.UserRole,
+                             {"insert": snippet["body"], "type": "snippet", "doc": snippet["desc"]})
+                self.addItem(item)
+        seen = set()
+        for word, doc in [*symbols, *((w, "Arquivo atual") for w in doc_words)]:
+            if word in seen or word == prefix or not word.lower().startswith(prefix.lower()):
+                continue
+            seen.add(word)
+            item = QListWidgetItem(f"{word}    {doc[:80]}")
+            item.setForeground(QColor("#9cdcfe"))
+            item.setData(Qt.ItemDataRole.UserRole,
+                         {"insert": word, "type": "word", "doc": doc})
+            self.addItem(item)
+            if self.count() >= 30:
+                break
 
     def _on_hover(self, item: QListWidgetItem, _):
         if not item:
@@ -162,7 +185,7 @@ class CompletionPopup(QListWidget):
             icon = _ICON_MAP.get(prefix, "◈")
             for text, desc in completions:
                 item = QListWidgetItem(f"{icon} {text[:50]}  —  {desc}")
-                item.setForeground(QColor("#e8720c" if "GPIO" in prefix else "#5aaaee"))
+                item.setForeground(QColor("#6B1414" if "GPIO" in prefix else "#5aaaee"))
                 doc = API_DOCS.get(text.split("(")[0], "")
                 item.setData(Qt.ItemDataRole.UserRole,
                              {"insert": text, "type": "completion", "doc": doc})

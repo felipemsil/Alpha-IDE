@@ -1,23 +1,15 @@
 """
-core/gpio_env.py — Ambiente Python/GPIO para Orange Pi 4 Pro.
+core/gpio_env.py — Templates GPIO e executor de scripts.
 
 Responsabilidades:
-  - Verificar dependências (OPi.GPIO, python3)
-  - Fornecer templates de código GPIO prontos para uso
+  - Fornecer templates de código GPIO prontos para uso (ESP32, Pico, Arduino, PIC18)
   - Executar scripts Python em subprocesso com captura de saída em tempo real
-  - Detectar qual biblioteca GPIO está instalada
 
-Biblioteca alvo: OPi.GPIO (import OPi.GPIO as GPIO)
-  pip install OPi.GPIO
-  Uso: GPIO.setboard(GPIO.PCPCPLUS) + GPIO.setmode(GPIO.BCM)
-
-Alternativa: OrangePi.GPIO
-  pip install OrangePi.GPIO
+Nota: templates Orange Pi movidos para legacy_orangepi/opi_env.py em 2026-08-18.
 """
 
 import subprocess
 import sys
-import shutil
 from pathlib import Path
 from typing import Callable
 
@@ -26,230 +18,6 @@ from typing import Callable
 # ─────────────────────────────────────────────────────────────────────────────
 
 TEMPLATES: dict[str, dict] = {
-
-    "blink_led": {
-        "label": "Blink LED",
-        "desc":  "Pisca um LED no pino BCM 8 (físico 24)",
-        "file":  "blink_led.py",
-        "code": '''\
-#!/usr/bin/env python
-# -*- coding: utf-8 -*-
-# Blink LED — Orange Pi 4 Pro
-# Pino: BCM 8 → físico 24
-
-import OPi.GPIO as GPIO
-from time import sleep
-
-GPIO.setboard(GPIO.PCPCPLUS)
-GPIO.setmode(GPIO.BCM)
-
-LED_PIN = 8   # BCM 8 (físico 24)
-
-GPIO.setup(LED_PIN, GPIO.OUT)
-
-try:
-    print("Blink iniciado — Ctrl+C para parar")
-    while True:
-        GPIO.output(LED_PIN, 1)
-        sleep(0.5)
-        GPIO.output(LED_PIN, 0)
-        sleep(0.5)
-except KeyboardInterrupt:
-    pass
-finally:
-    GPIO.output(LED_PIN, 0)
-    GPIO.cleanup()
-    print("Bye.")
-''',
-    },
-
-    "multi_led": {
-        "label": "Multi LED (sequência)",
-        "desc":  "Acende LEDs em sequência nos pinos BCM 8, 7, 1",
-        "file":  "multi_led.py",
-        "code": '''\
-#!/usr/bin/env python
-# -*- coding: utf-8 -*-
-# Multi LED — Orange Pi 4 Pro
-# BCM 8 → físico 24 | BCM 7 → físico 26 | BCM 1 → físico 28
-
-import OPi.GPIO as GPIO
-from time import sleep
-
-GPIO.setboard(GPIO.PCPCPLUS)
-GPIO.setmode(GPIO.BCM)
-
-PINS = [8, 7, 1]
-
-for pin in PINS:
-    GPIO.setup(pin, GPIO.OUT)
-
-try:
-    print("Sequência de LEDs — Ctrl+C para parar")
-    while True:
-        for pin in PINS:
-            GPIO.output(pin, 1)
-            sleep(0.1)
-            GPIO.output(pin, 0)
-            sleep(0.1)
-        sleep(0.5)
-except KeyboardInterrupt:
-    pass
-finally:
-    for pin in PINS:
-        GPIO.output(pin, 0)
-    GPIO.cleanup()
-    print("Bye.")
-''',
-    },
-
-    "button_led": {
-        "label": "Botão + LED",
-        "desc":  "LED acende enquanto botão estiver pressionado",
-        "file":  "button_led.py",
-        "code": '''\
-#!/usr/bin/env python
-# -*- coding: utf-8 -*-
-# Botão + LED — Orange Pi 4 Pro
-
-import OPi.GPIO as GPIO
-from time import sleep
-
-GPIO.setboard(GPIO.PCPCPLUS)
-GPIO.setmode(GPIO.BCM)
-
-LED_PIN = 8    # BCM 8 (físico 24)
-BTN_PIN = 25   # BCM 25 (físico 22)
-
-GPIO.setup(LED_PIN, GPIO.OUT)
-GPIO.setup(BTN_PIN, GPIO.IN, pull_up_down=GPIO.PUD_UP)
-
-try:
-    print("Segure o botão para acender o LED — Ctrl+C para parar")
-    while True:
-        if GPIO.input(BTN_PIN) == GPIO.LOW:
-            GPIO.output(LED_PIN, 1)
-        else:
-            GPIO.output(LED_PIN, 0)
-        sleep(0.01)
-except KeyboardInterrupt:
-    pass
-finally:
-    GPIO.output(LED_PIN, 0)
-    GPIO.cleanup()
-    print("Bye.")
-''',
-    },
-
-    "pwm_fade": {
-        "label": "PWM — Fade LED",
-        "desc":  "Fade in/out num LED usando PWM por software",
-        "file":  "pwm_fade.py",
-        "code": '''\
-#!/usr/bin/env python
-# -*- coding: utf-8 -*-
-# PWM Fade — Orange Pi 4 Pro
-
-import OPi.GPIO as GPIO
-from time import sleep
-
-GPIO.setboard(GPIO.PCPCPLUS)
-GPIO.setmode(GPIO.BCM)
-
-LED_PIN = 8   # BCM 8 (físico 24)
-FREQ    = 100  # Hz
-
-GPIO.setup(LED_PIN, GPIO.OUT)
-pwm = GPIO.PWM(LED_PIN, FREQ)
-pwm.start(0)
-
-try:
-    print("PWM Fade — Ctrl+C para parar")
-    while True:
-        for duty in range(0, 101, 2):
-            pwm.ChangeDutyCycle(duty)
-            sleep(0.02)
-        for duty in range(100, -1, -2):
-            pwm.ChangeDutyCycle(duty)
-            sleep(0.02)
-except KeyboardInterrupt:
-    pass
-finally:
-    pwm.stop()
-    GPIO.cleanup()
-    print("Bye.")
-''',
-    },
-
-    "gpio_read_all": {
-        "label": "Ler todos os pinos",
-        "desc":  "Lê e imprime o estado de todos os pinos configuráveis",
-        "file":  "read_all.py",
-        "code": '''\
-#!/usr/bin/env python
-# -*- coding: utf-8 -*-
-# Leitura de pinos — Orange Pi 4 Pro
-
-import OPi.GPIO as GPIO
-
-GPIO.setboard(GPIO.PCPCPLUS)
-GPIO.setmode(GPIO.BCM)
-
-# Pinos BCM disponíveis na Orange Pi 4 Pro (ajuste conforme seu hardware)
-PINS = [1, 4, 7, 8, 11, 14, 17, 18, 22, 23, 24, 25]
-
-for pin in PINS:
-    GPIO.setup(pin, GPIO.IN)
-
-print(f"{'BCM':>4} | {'Estado':>6}")
-print("-" * 14)
-for pin in PINS:
-    state = GPIO.input(pin)
-    label = "HIGH" if state else "LOW "
-    print(f"{pin:>4} | {label}")
-
-GPIO.cleanup()
-''',
-    },
-
-    "event_detect": {
-        "label": "Detecção de evento (interrupção)",
-        "desc":  "Detecta borda de subida num pino via callback",
-        "file":  "event_detect.py",
-        "code": '''\
-#!/usr/bin/env python
-# -*- coding: utf-8 -*-
-# Detecção de evento — Orange Pi 4 Pro
-
-import OPi.GPIO as GPIO
-from time import sleep
-
-GPIO.setboard(GPIO.PCPCPLUS)
-GPIO.setmode(GPIO.BCM)
-
-BTN_PIN = 25   # BCM 25 (físico 22)
-
-GPIO.setup(BTN_PIN, GPIO.IN, pull_up_down=GPIO.PUD_UP)
-
-
-def on_press(channel):
-    print(f"Evento detectado no pino BCM {channel}!")
-
-
-GPIO.add_event_detect(BTN_PIN, GPIO.FALLING,
-                      callback=on_press, bouncetime=200)
-
-try:
-    print("Aguardando eventos — Ctrl+C para parar")
-    while True:
-        sleep(0.1)
-except KeyboardInterrupt:
-    pass
-finally:
-    GPIO.cleanup()
-    print("Bye.")
-''',
-    },
 
     # ── ESP32 — C com ESP-IDF ─────────────────────────────────────────────────
     "esp32_blink": {
@@ -664,51 +432,38 @@ void loop() {
 
     # ── PIC18F4550 — C com XC8 / MPLAB X ─────────────────────────────────────
     "pic18_blink": {
-        "label": "PIC18F4550 — Blink LED (XC8)",
-        "desc":  "Pisca LED no pino RB0 usando XC8/MPLAB X",
+        "label": "PIC18F4550 — Blink LED RD0 (USB-uC)",
+        "desc":  "Pisca LED no pino RD0 — compativel com bootloader USB-uC (sem #pragma config)",
         "file":  "pic18_blink.c",
         "code": '''\
 /*
- * PIC18F4550 — Blink LED
+ * PIC18F4550 — Blink LED em RD0
  * Compilador: XC8 2.x  |  IDE: MPLAB X 6.x
- * Pino: RB0 (pino 33 do DIP40) como saída
+ * Bootloader: USB-uC (github.com/johnnydrazzi/USB-uC)
+ * Cristal da placa: 8 MHz
  *
- * IMPORTANTE: linker script deve iniciar a app em 0x2000
- * se estiver usando o bootloader USB CDC.
+ * NAO incluir #pragma config — os config bits ja foram gravados
+ * pelo bootloader USB-uC via ICSP (ver bootloader_pic/NOTAS_USB_UC.md, secao 4).
  *
- * Compilar e gravar via bootloader:
- *   1. Compilar no MPLAB X (Build)
- *   2. Na IDE: GPIO → Templates → PIC18F4550 → Upload .hex
- *   Ou via terminal: python core/pic_uploader.py dist/default/production/app.hex
+ * Configurar no MPLAB X:
+ *   1. Adicionar app.lkr: Project Properties -> XC8 Linker -> Linker script
+ *   2. Nao incluir #pragma config no código (bootloader já os gravou via ICSP)
+ *
+ * Gravar: Ctrl+R (compilar) -> Ctrl+E (copiar .hex para drive PIC18F4550 ou PICX5550)
  */
 
-// CONFIG bits — AJUSTE conforme o seu hardware
-#pragma config FOSC  = HSPLL_HS    // HS com PLL (para 48 MHz USB)
-#pragma config PLLDIV = 5           // 20 MHz / 5 = 4 MHz para PLL
-#pragma config CPUDIV = OSC1_PLL2  // 96 MHz PLL / 2 = 48 MHz
-#pragma config WDT   = OFF
-#pragma config MCLRE = ON
-#pragma config LVP   = OFF
-#pragma config PBADEN = OFF
-
 #include <xc.h>
-#include <stdint.h>
 
-#define _XTAL_FREQ  48000000UL
+#define _XTAL_FREQ 8000000UL   /* cristal real da placa: 8 MHz */
 
-// LED no pino RB0
-#define LED_TRIS    TRISBbits.TRISB0
-#define LED_LAT     LATBbits.LATB0
+#define LED LATDbits.LATD0
 
 void main(void) {
-    // Configurar RB0 como saída
-    LED_TRIS = 0;
-    LED_LAT  = 0;
+    TRISDbits.TRISD0 = 0;   /* RD0 como saida */
+    LED = 0;
 
     while (1) {
-        LED_LAT = 1;
-        __delay_ms(500);
-        LED_LAT = 0;
+        LED = ~LED;
         __delay_ms(500);
     }
 }
@@ -717,51 +472,38 @@ void main(void) {
 
     "pic18_gpio": {
         "label": "PIC18F4550 — GPIO: botão + LED (XC8)",
-        "desc":  "LED acende com botão em RB1, pino RB0 como saída",
+        "desc":  "LED acende com botao em RD1, pino RD0 como saida — USB-uC bootloader",
         "file":  "pic18_gpio.c",
         "code": '''\
 /*
- * PIC18F4550 — Botão + LED
- * LED    = RB0 (saída)
- * Botão  = RB1 (entrada, pull-up externo 10kΩ para VCC — active LOW)
+ * PIC18F4550 — Botao + LED
+ * LED    = RD0 (saida)
+ * Botao  = RD1 (entrada, pull-up externo 10kOhm para VCC — active LOW)
+ * Bootloader: USB-uC (nao incluir #pragma config — ja gravados via ICSP)
  *
- * Compilar com XC8 no MPLAB X.
- * Gravar via bootloader USB CDC com pic_uploader.py
+ * Configurar no MPLAB X:
+ *   Project Properties -> XC8 Linker -> Linker script: app.lkr
+ *   Nao incluir #pragma config no código (bootloader já os gravou via ICSP)
  */
-
-#pragma config FOSC  = HSPLL_HS
-#pragma config PLLDIV = 5
-#pragma config CPUDIV = OSC1_PLL2
-#pragma config WDT   = OFF
-#pragma config MCLRE = ON
-#pragma config LVP   = OFF
-#pragma config PBADEN = OFF
 
 #include <xc.h>
 
-#define _XTAL_FREQ  48000000UL
+#define _XTAL_FREQ 8000000UL   /* cristal real da placa: 8 MHz */
 
-// Pinos
-#define LED_TRIS    TRISBbits.TRISB0
-#define LED_LAT     LATBbits.LATB0
-#define BTN_TRIS    TRISBbits.TRISB1
-#define BTN_PORT    PORTBbits.RB1
+#define LED_TRIS    TRISDbits.TRISD0
+#define LED_LAT     LATDbits.LATD0
+#define BTN_TRIS    TRISDbits.TRISD1
+#define BTN_PORT    PORTDbits.RD1
 
 void main(void) {
-    // RB0 = saída (LED), RB1 = entrada (botão)
     LED_TRIS = 0;
     BTN_TRIS = 1;
-    INTCON2bits.RBPU = 0;    // Habilita pull-ups internos do PORTB
-    LED_LAT = 0;
+    LED_LAT  = 0;
 
     while (1) {
-        // Botão active-LOW: pressionar = RB1 vai para 0
-        if (BTN_PORT == 0) {
-            LED_LAT = 1;   // LED acende
-        } else {
-            LED_LAT = 0;   // LED apaga
-        }
-        __delay_ms(10);    // debounce simples
+        /* Botao active-LOW: pressionar = RD1 vai para 0 */
+        LED_LAT = (BTN_PORT == 0) ? 1 : 0;
+        __delay_ms(10);    /* debounce simples */
     }
 }
 ''',
@@ -856,9 +598,8 @@ void main(void) {
  *   SECTION  NAME=.reset   ROM=vectors
  *   SECTION  NAME=.code    ROM=appcode
  *
- * ATENÇÃO: NÃO inclua config bits neste arquivo
- * (já foram gravados pelo bootloader).
- * Use a opção --no-config-bits no XC8.
+ * ATENÇÃO: NÃO inclua #pragma config neste arquivo
+ * (já foram gravados pelo bootloader via ICSP).
  */
 
 #include <xc.h>
@@ -913,53 +654,6 @@ void main(void) {
 ''',
     },
 }
-
-
-# ─────────────────────────────────────────────────────────────────────────────
-# Verificação de dependências
-# ─────────────────────────────────────────────────────────────────────────────
-
-def check_dependencies() -> dict:
-    """
-    Verifica o ambiente Python/GPIO disponível.
-    Usa sys.executable para garantir o Python correto em qualquer OS/venv.
-    """
-    result = {
-        "python3": True,   # se chegamos aqui, Python está funcionando
-        "python3_version": sys.version.split()[0],
-        "opi_gpio": False,
-        "orangepi_gpio": False,
-        "wiringpi": False,
-        "preferred_lib": None,
-        "install_cmd": "",
-    }
-
-    # Checa cada biblioteca via importação com sys.executable
-    for lib, key in [
-        ("OPi.GPIO",      "opi_gpio"),
-        ("OrangePi.GPIO", "orangepi_gpio"),
-        ("wiringpi",      "wiringpi"),
-    ]:
-        try:
-            r = subprocess.run(
-                [sys.executable, "-c", f"import {lib}"],
-                capture_output=True, text=True, timeout=5
-            )
-            result[key] = (r.returncode == 0)
-        except Exception:
-            pass
-
-    # Determina lib preferida
-    if result["opi_gpio"]:
-        result["preferred_lib"] = "OPi.GPIO"
-    elif result["orangepi_gpio"]:
-        result["preferred_lib"] = "OrangePi.GPIO"
-    elif result["wiringpi"]:
-        result["preferred_lib"] = "wiringpi"
-    else:
-        result["install_cmd"] = "pip install OPi.GPIO"
-
-    return result
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -1055,30 +749,24 @@ class ScriptRunner:
 
 
 # ─────────────────────────────────────────────────────────────────────────────
-# Stub de arquivo novo (.py com OPi.GPIO)
+# Stub de arquivo novo
 # ─────────────────────────────────────────────────────────────────────────────
 
 def new_file_stub(filename: str) -> str:
-    """Retorna o conteúdo padrão para um novo arquivo .py GPIO."""
+    """Retorna o conteúdo padrão para um novo arquivo .py (MicroPython)."""
     name = Path(filename).stem
     return (
-        "#!/usr/bin/env python\n"
         "# -*- coding: utf-8 -*-\n"
-        f"# {name} — Orange Pi 4 Pro\n"
+        f"# {name}\n"
         "\n"
-        "import OPi.GPIO as GPIO\n"
+        "from machine import Pin\n"
         "from time import sleep\n"
         "\n"
-        "GPIO.setboard(GPIO.PCPCPLUS)\n"
-        "GPIO.setmode(GPIO.BCM)\n"
+        "led = Pin(25, Pin.OUT)\n"
         "\n"
-        "# Configure seus pinos aqui\n"
-        "# GPIO.setup(8, GPIO.OUT)   # LED no pino BCM 8 (fisico 24)\n"
-        "\n"
-        "try:\n"
-        "    pass  # seu codigo aqui\n"
-        "except KeyboardInterrupt:\n"
-        "    pass\n"
-        "finally:\n"
-        "    GPIO.cleanup()\n"
+        "while True:\n"
+        "    led.on()\n"
+        "    sleep(0.5)\n"
+        "    led.off()\n"
+        "    sleep(0.5)\n"
     )

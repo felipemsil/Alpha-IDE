@@ -14,3 +14,30 @@ atualizacoes/.claude/settings.local.json
 *.log
 .DS_Store
 Thumbs.db
+
+# Artefatos gerados pelos projetos de firmware (fontes e alphaide.json ficam versionáveis)
+projetos/**/*.o
+projetos/**/*.elf
+projetos/**/*.hex
+projetos/**/*.p1
+projetos/**/*.cmf
+projetos/**/*.hxl
+projetos/**/*.lst
+projetos/**/*.sdb
+projetos/**/*.sym
+projetos/**/*.rlf
+projetos/**/*.d
+projetos/**/*.s
+projetos/**/*.map
+.pytest_cache/
+.sessions.json
+
+# Preferências locais do utilitário externo; firmware original do bootloader é preservado
+USB HID BootLoader/Settings.ini
+
+# Log e configuração local de outra ferramenta de IA
+.prompt/
+
+# Programa e manual da mikroElektronika (terceiros): baixar do site do fabricante
+**/USB HID BootLoader/*.exe
+**/USB HID BootLoader/*.pdf

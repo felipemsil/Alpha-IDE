@@ -21,7 +21,7 @@ def build_project_header(language: str, board: str | None, project_name: str) ->
         f"{comment} Projeto: {project_name}",
         f"{comment} Linguagem: {lang_label}",
         f"{comment} Placa: {board_label}",
-        f"{comment} Gerado por Wolf Pi 0 GPIO IDE",
+        f"{comment} Gerado por Alpha IDE",
         "",
         "",
     ]

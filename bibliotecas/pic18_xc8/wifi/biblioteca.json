@@ -1,0 +1,10 @@
+{
+  "nome": "wifi",
+  "versao": "1.0.0",
+  "autor": "Alpha IDE",
+  "descricao": "Wi-Fi pela ESP32-C3 (firmware AT): criar rede, conectar numa rede e ler o IP. Usa a biblioteca esp_at.",
+  "tags": ["wifi", "esp32", "rede", "at"],
+  "plataforma": "pic18_xc8",
+  "incluir": "#include \"wifi.h\"",
+  "origem": "ide"
+}

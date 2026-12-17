@@ -52,7 +52,7 @@ _TEXT     = "#c0c0c0"
 _GREEN    = "#6dba6d"
 _GREEN_D  = "#2a6a2a"
 _GREEN_BG = "#1a3a1a"
-_ORANGE   = "#e8720c"
+_ORANGE   = "#6B1414"
 _BLUE     = "#5aaaee"
 
 
@@ -151,27 +151,6 @@ def icon_upload() -> QIcon:
     )
 
 
-# ── Mapa GPIO ─────────────────────────────────────────────────────────────────
-def icon_gpio_map() -> QIcon:
-    return _svg_icon(
-        _bg_rect()
-        # Pinos laranja (OUT)
-        + f'<circle cx="7" cy="8" r="2.3" fill="#1e1e1e" stroke="{_ORANGE}" stroke-width="1"/>'
-        + f'<circle cx="13" cy="8" r="2.3" fill="#1e1e1e" stroke="{_ORANGE}" stroke-width="1"/>'
-        # Pinos azuis (IN)
-        + f'<circle cx="7" cy="14" r="2.3" fill="#1e1e1e" stroke="{_BLUE}" stroke-width="1"/>'
-        + f'<circle cx="13" cy="14" r="2.3" fill="#1e1e1e" stroke="{_BLUE}" stroke-width="1"/>'
-        # Pontos centrais brilhantes
-        + f'<circle cx="7" cy="8" r="0.8" fill="{_ORANGE}"/>'
-        + f'<circle cx="13" cy="8" r="0.8" fill="{_ORANGE}"/>'
-        + f'<circle cx="7" cy="14" r="0.8" fill="{_BLUE}"/>'
-        + f'<circle cx="13" cy="14" r="0.8" fill="{_BLUE}"/>'
-        # Trilhas de conexão
-        + f'<line x1="9.3" y1="8" x2="10.7" y2="8" stroke="{_DIM}" stroke-width="0.7"/>'
-        + f'<line x1="9.3" y1="14" x2="10.7" y2="14" stroke="{_DIM}" stroke-width="0.7"/>'
-    )
-
-
 # ── Terminal ──────────────────────────────────────────────────────────────────
 def icon_terminal() -> QIcon:
     return _svg_icon(
@@ -192,9 +171,9 @@ def icon_board_select() -> QIcon:
     return _svg_icon(
         _bg_rect()
         + '<rect x="6" y="5" width="8" height="10" rx="1" fill="#1e1e1e" stroke="#7a7a7a" stroke-width="0.7"/>'
-        + '<line x1="6" y1="7.5" x2="3.5" y2="7.5" stroke="#e8720c" stroke-width="1" stroke-linecap="round"/>'
-        + '<line x1="6" y1="10"  x2="3.5" y2="10"  stroke="#e8720c" stroke-width="1" stroke-linecap="round"/>'
-        + '<line x1="6" y1="12.5" x2="3.5" y2="12.5" stroke="#e8720c" stroke-width="1" stroke-linecap="round"/>'
+        + '<line x1="6" y1="7.5" x2="3.5" y2="7.5" stroke="#6B1414" stroke-width="1" stroke-linecap="round"/>'
+        + '<line x1="6" y1="10"  x2="3.5" y2="10"  stroke="#6B1414" stroke-width="1" stroke-linecap="round"/>'
+        + '<line x1="6" y1="12.5" x2="3.5" y2="12.5" stroke="#6B1414" stroke-width="1" stroke-linecap="round"/>'
         + '<line x1="14" y1="7.5" x2="16.5" y2="7.5" stroke="#5aaaee" stroke-width="1" stroke-linecap="round"/>'
         + '<line x1="14" y1="10"  x2="16.5" y2="10"  stroke="#5aaaee" stroke-width="1" stroke-linecap="round"/>'
         + '<line x1="14" y1="12.5" x2="16.5" y2="12.5" stroke="#5aaaee" stroke-width="1" stroke-linecap="round"/>'
@@ -218,3 +197,37 @@ def icon_settings() -> QIcon:
             f'<circle cx="{cx}" cy="{cy}" r="0.7" fill="#aaaaaa"/>'
         )
     return _svg_icon(body)
+
+
+def icon_ai_chat() -> QIcon:
+    """Balão de código, mesma grade, borda e verde dos ícones existentes."""
+    return _svg_icon(
+        _bg_rect()
+        + f'<path d="M4 4.5 H16 V13.5 H10 L6 16.5 V13.5 H4 Z" '
+          f'fill="{_DARK}" stroke="{_GREEN}" stroke-width="0.9" stroke-linejoin="round"/>'
+        + f'<path d="M8 7 L6 9 L8 11 M12 7 L14 9 L12 11" fill="none" '
+          f'stroke="{_TEXT}" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/>'
+    )
+
+
+def icon_refresh() -> QIcon:
+    return _svg_icon(
+        '<path d="M15.5 6.5 A6 6 0 1 0 16 12" fill="none" '
+        'stroke="#bbbbbb" stroke-width="1.5" stroke-linecap="round"/>'
+        '<path d="M15.5 2.8 V7 H11.3" fill="none" stroke="#bbbbbb" '
+        'stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>'
+    )
+
+
+def icon_add() -> QIcon:
+    return _svg_icon(
+        '<path d="M10 4 V16 M4 10 H16" fill="none" '
+        'stroke="#bbbbbb" stroke-width="1.5" stroke-linecap="square"/>'
+    )
+
+
+def icon_close() -> QIcon:
+    return _svg_icon(
+        '<path d="M5 5 L15 15 M15 5 L5 15" fill="none" '
+        'stroke="#bbbbbb" stroke-width="1.5" stroke-linecap="square"/>'
+    )

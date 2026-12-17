@@ -1,0 +1,15 @@
+{
+  "nome": "oled_sh1106",
+  "versao": "1.0.0",
+  "autor": "Alpha IDE",
+  "descricao": "OLED I2C 128x64 (SH1106/SSD1306) no MSSP (RB0/RB1) com fonte completa, acentos e ícone LOBO.",
+  "tags": [
+    "display",
+    "oled",
+    "i2c",
+    "lobo"
+  ],
+  "plataforma": "pic18_xc8",
+  "incluir": "#include \"oled_sh1106.h\"",
+  "origem": "ide"
+}

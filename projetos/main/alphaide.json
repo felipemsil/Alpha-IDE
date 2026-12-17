@@ -1,0 +1,6 @@
+{
+  "nome": "main",
+  "linguagem": "python",
+  "placa": "rpi_pico",
+  "bootloader": ""
+}

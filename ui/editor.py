@@ -39,7 +39,7 @@ _GPIO_CONSTANTS = [
 ]
 
 _GPIO_MODULES = [
-    "OPi", "GPIO", "OrangePi",
+    "GPIO", "machine",
     "time", "sleep",
     "threading", "Thread",
     "sys", "os", "signal",
@@ -281,6 +281,8 @@ class LineNumberArea(QWidget):
 
 class CodeEditor(QPlainTextEdit):
     cursorPositionChanged_signal = pyqtSignal(int, int)
+    ai_completion_requested = pyqtSignal()
+    ai_suggestion_dismissed = pyqtSignal()
 
     _PAIRS   = {'(': ')', '[': ']', '{': '}', '"': '"', "'": "'"}
     _CLOSERS = set(_PAIRS.values())
@@ -301,6 +303,12 @@ class CodeEditor(QPlainTextEdit):
         self._debug_line:       int = -1
         self._last_highlighted_word: str = ""
         self._completion_popup = None
+        self._api_symbols = []
+        self._context_snippets = None
+        self._ai_suggestion = ""
+        self._ai_anchor = None
+        self.textChanged.connect(self.clear_ai_suggestion)
+        self.cursorPositionChanged.connect(self.clear_ai_suggestion)
 
         self.blockCountChanged.connect(self._update_line_number_width)
         self.updateRequest.connect(self._update_line_number_area)
@@ -351,6 +359,45 @@ class CodeEditor(QPlainTextEdit):
         text = event.text()
         cur  = self.textCursor()
 
+        if key == Qt.Key.Key_Space and mods == Qt.KeyboardModifier.ControlModifier:
+            self._show_api_completions(manual=True)
+            return
+        if key == Qt.Key.Key_Backslash and mods == Qt.KeyboardModifier.AltModifier:
+            self.ai_completion_requested.emit()
+            return
+        popup = self._completion_popup
+        if key == Qt.Key.Key_Escape:
+            self.clear_ai_suggestion()
+            if popup:
+                popup.hide()
+            self.ai_suggestion_dismissed.emit()
+            return
+        if popup and popup.isVisible():
+            if key in (Qt.Key.Key_Up, Qt.Key.Key_Down):
+                delta = 1 if key == Qt.Key.Key_Down else -1
+                popup.setCurrentRow((popup.currentRow() + delta) % max(1, popup.count()))
+                return
+            if key in (Qt.Key.Key_Tab, Qt.Key.Key_Return, Qt.Key.Key_Enter) and not mods:
+                if popup.currentItem():
+                    popup._on_select(popup.currentItem())
+                return
+            popup.hide()
+        if key == Qt.Key.Key_Tab and not mods and self._ai_suggestion:
+            if self._ai_anchor == (self.document().revision(), cur.position()) and not self.isReadOnly():
+                suggestion = self._ai_suggestion
+                self.clear_ai_suggestion()
+                cur.beginEditBlock()
+                cur.insertText(suggestion)
+                cur.endEditBlock()
+                self.setTextCursor(cur)
+                return
+
+        # QPlainTextEdit bloqueia escrita em read-only, mas as ações customizadas
+        # abaixo usam QTextCursor diretamente e precisam da mesma proteção.
+        if self.isReadOnly():
+            super().keyPressEvent(event)
+            return
+
         if key == Qt.Key.Key_D and mods == Qt.KeyboardModifier.ControlModifier:
             self._duplicate_line(cur)
             return
@@ -384,8 +431,55 @@ class CodeEditor(QPlainTextEdit):
 
         if text == '.':
             self._maybe_show_completions()
-        elif text and re.match(r'[A-Za-z_]', text):
+        elif (text and re.match(r'[A-Za-z_0-9]', text)) or key == Qt.Key.Key_Backspace:
             self._maybe_show_word_completions()
+
+    def set_api_symbols(self, symbols, snippets=None):
+        self._api_symbols = symbols
+        self._context_snippets = snippets
+        if self._completion_popup:
+            self._completion_popup.hide()
+        self.clear_ai_suggestion()
+
+    def clear_ai_suggestion(self):
+        self._ai_suggestion = ""
+        self._ai_anchor = None
+        self.viewport().update()
+
+    def set_ai_suggestion(self, text):
+        cur = self.textCursor()
+        if not text or self.isReadOnly() or cur.hasSelection() or not cur.atBlockEnd():
+            return
+        if self._completion_popup and self._completion_popup.isVisible():
+            return
+        self._ai_suggestion = text
+        self._ai_anchor = self.document().revision(), cur.position()
+        self.viewport().update()
+
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        if not self._ai_suggestion or not self.hasFocus():
+            return
+        painter = QPainter(self.viewport())
+        painter.setFont(self.font())
+        painter.setPen(QColor("#7b887e"))
+        rect = self.cursorRect()
+        lines = self._ai_suggestion.splitlines()
+        preview = lines[0] if lines and lines[0] else "↵ " + (lines[1].strip() if len(lines) > 1 else "")
+        if len(lines) > 1:
+            preview += " …"
+        preview += "  ⇥ Tab"
+        metrics = painter.fontMetrics()
+        preview = metrics.elidedText(preview, Qt.TextElideMode.ElideRight,
+                                     max(0, self.viewport().width() - rect.x() - 8))
+        painter.drawText(rect.x(), rect.y() + metrics.ascent(), preview)
+        painter.end()
+
+    def focusOutEvent(self, event):
+        super().focusOutEvent(event)
+        self.clear_ai_suggestion()
+        if self._completion_popup:
+            self._completion_popup.hide()
 
     def _smart_enter(self, cur: QTextCursor):
         block_text = cur.block().text()
@@ -605,6 +699,8 @@ class CodeEditor(QPlainTextEdit):
 
     # ── Cursor / linha atual ──────────────────────────────────────────────────
     def _on_cursor_moved(self):
+        if self._completion_popup:
+            self._completion_popup.hide()
         cur = self.textCursor()
         self.cursorPositionChanged_signal.emit(
             cur.blockNumber() + 1, cur.columnNumber() + 1
@@ -749,9 +845,10 @@ class CodeEditor(QPlainTextEdit):
         if not word:
             return False
         from core.snippets import SNIPPETS
-        if word not in SNIPPETS:
+        snippets = self._context_snippets if self._context_snippets is not None else SNIPPETS
+        if word not in snippets:
             return False
-        body = SNIPPETS[word]["body"]
+        body = snippets[word]["body"]
         for _ in range(len(word)):
             cur.deletePreviousChar()
         # Posiciona no $1 se existir, senão apenas insere
@@ -779,7 +876,7 @@ class CodeEditor(QPlainTextEdit):
     def _ensure_popup(self):
         if self._completion_popup is None:
             from ui.autocomplete import CompletionPopup
-            self._completion_popup = CompletionPopup()
+            self._completion_popup = CompletionPopup(self)
             self._completion_popup.item_selected.connect(self._insert_completion)
         return self._completion_popup
 
@@ -802,10 +899,15 @@ class CodeEditor(QPlainTextEdit):
         self._show_popup(popup)
 
     def _maybe_show_word_completions(self):
-        """Chamado após digitar letra — mostra completions se 3+ chars."""
+        self._show_api_completions()
+
+    def _show_api_completions(self, manual=False):
+        """Lista de APIs da placa e símbolos locais, sem roubar foco do editor."""
+        if self.isReadOnly():
+            return
         cur  = self.textCursor()
         word = self._word_before_cursor(cur)
-        if len(word) < 3:
+        if len(word) < 2 and not manual:
             return
         # Coleta palavras únicas do documento
         doc_text  = self.toPlainText()
@@ -815,19 +917,30 @@ class CodeEditor(QPlainTextEdit):
         ))
         popup = self._ensure_popup()
         popup.clear()
-        popup.populate_word_completions(word, doc_words)
+        if self._api_symbols:
+            popup.populate_symbols(word, self._api_symbols, doc_words, self._context_snippets)
+        else:
+            popup.populate_word_completions(word, doc_words)
         if popup.count() == 0:
             return
         self._show_popup(popup)
 
     def _show_popup(self, popup):
+        self.clear_ai_suggestion()
         cur_rect   = self.cursorRect()
-        global_pos = self.mapToGlobal(cur_rect.bottomLeft())
-        popup.move(global_pos)
+        pos = self.viewport().mapTo(self, cur_rect.bottomLeft())
+        popup.setFixedWidth(min(460, max(160, self.width() - 12)))
+        popup.setFixedHeight(min(200, popup.count() * 25 + 8))
+        x = max(0, min(pos.x(), self.width() - popup.width() - 4))
+        y = pos.y() if pos.y() + popup.height() < self.height() else max(0, pos.y() - popup.height() - cur_rect.height())
+        popup.move(x, y)
         popup.show()
+        popup.raise_()
         popup.setCurrentRow(0)
 
     def _insert_completion(self, text: str, kind: str):
+        if self.isReadOnly():
+            return
         cur = self.textCursor()
         if kind == "completion":
             block_text = cur.block().text()[:cur.positionInBlock()]

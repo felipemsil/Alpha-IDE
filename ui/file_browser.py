@@ -111,7 +111,7 @@ class FileBrowser(QWidget):
                 icon = "📁 " if p.is_dir() else icon_map.get(p.suffix.lower(), "📄 ")
                 item = QTreeWidgetItem([f"{icon}{p.name}"])
                 item.setData(0, Qt.ItemDataRole.UserRole, str(p))
-                color = "#e8720c" if p.suffix == ".py" else (
+                color = "#6B1414" if p.suffix == ".py" else (
                     "#9cdcfe" if p.suffix in (".h", ".c") else "#aaa"
                 )
                 item.setForeground(0, QColor(color))

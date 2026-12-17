@@ -1,0 +1,6 @@
+{
+  "nome": "esp_boot_log",
+  "linguagem": "c",
+  "placa": "pic18f4550",
+  "bootloader": "mikroe_hid"
+}

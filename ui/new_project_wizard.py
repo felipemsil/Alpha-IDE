@@ -14,9 +14,7 @@ from PyQt6.QtCore import Qt, QSettings
 
 from core.theme import ACCENT
 
-# Lista de placas (exclui Orange Pi conforme especificação da tarefa)
-from ui.statusbar import BOARDS as _ALL_BOARDS
-_BOARDS = [b for b in _ALL_BOARDS if b["id"] != "orangepi4pro"]
+from ui.statusbar import BOARDS as _BOARDS
 
 _EXT = {"python": ".py", "c": ".c", "ino": ".ino"}
 
@@ -109,7 +107,7 @@ class _LanguagePage(QWizardPage):
         self._r_python.setChecked(True)
 
         for r, hint in [
-            (self._r_python, "Scripts Python para Raspberry Pi Pico, Orange Pi, ESP32+MicroPython"),
+            (self._r_python, "Scripts Python para Raspberry Pi Pico, ESP32+MicroPython"),
             (self._r_c,      "Código C/C++ para ESP32 (ESP-IDF), PIC18, RP2350"),
             (self._r_ino,    "Sketches Arduino para UNO R4, Nano, Mega, etc."),
         ]:
@@ -147,8 +145,9 @@ class _LanguagePage(QWizardPage):
 class _BoardPage(QWizardPage):
     _AUTO_ID = "__auto__"
 
-    def __init__(self, parent=None):
+    def __init__(self, parent=None, detected_board_id: str = ""):
         super().__init__(parent)
+        self._detected_board_id = detected_board_id
         self.setTitle("Placa alvo")
         self.setSubTitle(
             "Selecione a placa que será usada, ou escolha Auto-detectar "
@@ -211,19 +210,30 @@ class _BoardPage(QWizardPage):
             self._desc_lbl.setText(_DESCS.get(board_id, ""))
 
     def initializePage(self):
-        # Filtra o combo baseado na linguagem escolhida na pág. 1
-        lang = self.field("language")
+        lang  = self.field("language")
         combo = self._combo
         combo.blockSignals(True)
-        for i in range(combo.count()):
-            bid = combo.itemData(i)
-            if bid == self._AUTO_ID:
-                continue
-            allowed = _BOARD_LANGS.get(bid, ["python", "c", "ino"])
-            # Desabilitar itens incompatíveis não é suportado diretamente no
-            # QComboBox, então apenas reordenamos: seleciona primeiro compatível
-            if lang in allowed and combo.currentData() == self._AUTO_ID:
-                combo.setCurrentIndex(i)
+
+        # Pré-seleciona placa detectada via USB se compatível com a linguagem
+        if self._detected_board_id:
+            for i in range(combo.count()):
+                bid = combo.itemData(i)
+                if bid == self._detected_board_id:
+                    allowed = _BOARD_LANGS.get(bid, ["python", "c", "ino"])
+                    if lang in allowed:
+                        combo.setCurrentIndex(i)
+                    break
+        else:
+            # Seleciona o primeiro board compatível com a linguagem
+            for i in range(combo.count()):
+                bid = combo.itemData(i)
+                if bid == self._AUTO_ID:
+                    continue
+                allowed = _BOARD_LANGS.get(bid, ["python", "c", "ino"])
+                if lang in allowed and combo.currentData() == self._AUTO_ID:
+                    combo.setCurrentIndex(i)
+                    break
+
         combo.blockSignals(False)
         self._on_changed(combo.currentIndex())
 
@@ -240,7 +250,8 @@ class _NamePage(QWizardPage):
         self.setTitle("Nome e local do projeto")
         self.setSubTitle("Defina o nome do arquivo e onde ele será salvo.")
         self.setStyleSheet(_PAGE_QSS)
-        self._default_folder = default_folder or str(Path.home() / "programas")
+        from core.paths import projects_root
+        self._default_folder = default_folder or str(projects_root())
         self._build()
 
     def _build(self):
@@ -331,7 +342,11 @@ class _NamePage(QWizardPage):
             self._preview_lbl.setText("")
         else:
             self._warn_lbl.setText("")
-            filepath = str(Path(folder) / f"{name}{ext}") if folder else f"{name}{ext}"
+            if lang == "ino":
+                # arduino-cli exige pasta com mesmo nome do .ino
+                filepath = str(Path(folder) / name / f"{name}{ext}") if folder else f"{name}/{name}{ext}"
+            else:
+                filepath = str(Path(folder) / f"{name}{ext}") if folder else f"{name}{ext}"
             self._preview_lbl.setText(f"→  {filepath}")
 
     def isComplete(self) -> bool:
@@ -373,9 +388,9 @@ class NewProjectWizard(QWizard):
         .filename       → ex: "blink_led.c"
     """
 
-    def __init__(self, parent=None):
+    def __init__(self, parent=None, detected_board_id: str = ""):
         super().__init__(parent)
-        self.setWindowTitle("Novo Projeto — GPIO IDE")
+        self.setWindowTitle("Novo Projeto — Alpha IDE")
         self.setWizardStyle(QWizard.WizardStyle.ModernStyle)
         self.setOption(QWizard.WizardOption.NoBackButtonOnStartPage, True)
         self.setMinimumSize(560, 420)
@@ -386,12 +401,14 @@ class NewProjectWizard(QWizard):
             QDialog {{ background: #1a1a1a; }}
         """)
 
-        # Recupera pasta padrão do QSettings
-        s = QSettings("OrangePiGPIO", "IDE")
-        default_folder = s.value("project_dir", str(Path.home() / "programas"))
+        # Pasta padrão é sempre projects_root() para evitar aninhamento duplo.
+        # (project_dir no QSettings aponta para a pasta do projeto atual,
+        #  não para o diretório pai onde novos projetos devem ser criados.)
+        from core.paths import projects_root
+        default_folder = str(projects_root())
 
         self._lang_page  = _LanguagePage(self)
-        self._board_page = _BoardPage(self)
+        self._board_page = _BoardPage(self, detected_board_id=detected_board_id)
         self._name_page  = _NamePage(default_folder, self)
 
         self.addPage(self._lang_page)

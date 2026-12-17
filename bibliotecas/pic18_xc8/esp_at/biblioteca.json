@@ -1,0 +1,10 @@
+{
+  "nome": "esp_at",
+  "versao": "1.0.0",
+  "autor": "Alpha IDE",
+  "descricao": "Comandos AT para ESP32-C3/ESP32/ESP8266 pela EUSART (RC6/RC7): envio, resposta, detecção de baud e diagnóstico.",
+  "tags": ["wifi", "esp32", "uart", "at"],
+  "plataforma": "pic18_xc8",
+  "incluir": "#include \"esp_at.h\"",
+  "origem": "ide"
+}

@@ -1,5 +1,8 @@
 # Implementação de IA para Geração de Código — Wolf Pi 0
 
+> Proposta histórica. A integração atual usa Ollama local, Qwen 2.5 Coder,
+> chat lateral e autocomplete. Consulte [README.md](README.md).
+
 Este documento descreve as estratégias e o método de implementação para integrar funcionalidades de IA Generativa (LLMs) diretamente na IDE para auxiliar na criação de scripts Python e código C para a Orange Pi 4 Pro.
 
 ---

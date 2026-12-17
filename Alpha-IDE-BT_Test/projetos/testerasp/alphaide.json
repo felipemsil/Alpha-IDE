@@ -1,0 +1,6 @@
+{
+  "nome": "testerasp",
+  "linguagem": "python",
+  "placa": "rpi_pico",
+  "bootloader": ""
+}

@@ -4,7 +4,7 @@
 ## O que é
 IDE desktop em **Python 3.10+ / PyQt6**, inspirada no Arduino IDE 2.x, para programar microcontroladores a partir do Windows. Nomes antigos: "Wolf Pi 0 GPIO IDE", "Hiper IDE", "Orange Pi GPIO IDE". Hoje o nome usado no código é **Alpha IDE** (`main.py`).
 
-Placas atuais (ver `statusatual.md` §3): **PIC18F4550** (C/XC8 v3, upload por bootloader HID mikroElektronika), **Raspberry Pi Pico / Pico 2** (MicroPython, mpremote), **ESP32 / S3 / C3** (C/Arduino via arduino-cli, ou MicroPython), **Arduino UNO R4 WiFi** (arduino-cli). A **Orange Pi 4 Pro saiu da IDE principal**: o código dela está isolado em `legacy_orangepi/` e `core/opi_archive/`.
+Placas atuais (ver `statusatual.md` §3): **PIC18F4550** (C/XC8 v3, upload por bootloader HID mikroElektronika), **Raspberry Pi Pico / Pico 2** (MicroPython, mpremote), **ESP32 / S3 / C3** (C/Arduino via arduino-cli, ou MicroPython), **Arduino UNO R4 WiFi** (arduino-cli) e, nesta cópia, a FPGA **Tang Nano 9K** (Verilog, OSS CAD Suite). A **Orange Pi 4 Pro saiu da IDE principal**: o código dela está isolado em `legacy_orangepi/` e `core/opi_archive/`.
 
 ## Mapa das pastas
 - `main.py` — ponto de entrada; instala um `sys.excepthook` que grava exceções em `alpha_ide_errors.log` e mostra no Terminal sem derrubar a IDE.
@@ -37,6 +37,15 @@ Placas atuais (ver `statusatual.md` §3): **PIC18F4550** (C/XC8 v3, upload por b
 - `core/ble_transfer.py`: `analisar_bin` (exige 0xE9, chip_id 9 = S3, ≤ 8 MB; detecta imagem completa por `AA 50` em 0x8000), `SessaoBle` (protocolo), `BleWorker` (QThread com loop asyncio do `bleak`, thread criada só no primeiro uso).
 - Protocolo v1 em `PROTOCOLO_BLE.md` (serviço `5a1f0001-…`, HELLO/START/janela de 4096 B com ACK/SYNC/END/ABORT, CRC-32). **O launcher do Cardputer ainda não existe**; o `FakeCardputer` de `tests/test_bluetooth.py` é a referência.
 - QSettings: `bluetooth/firmware`, `bluetooth/modo`, `bluetooth/endereco`, `bluetooth/nome`.
+
+## FPGA Tang Nano 9K (só nesta cópia, 13/12/2026)
+- Placa `tang_nano_9k` (Sipeed, Gowin GW1NR-LV9QN88PC6/I5, família GW1N-9C), linguagem **Verilog** (`.v`/`.sv`). Lógica em `core/fpga_gowin.py` (sem Qt).
+- Novo Projeto → "Verilog (FPGA)" escolhe a placa e cria `<nome>.v` (LEDs girando, clock 27 MHz no pino 52, reset no pino 4) e `<nome>.cst` (pinos: LEDs 10, 11, 13, 14, 15, 16, ativos em 0).
+- Ctrl+R: `yosys synth_gowin` (lê todos os .v da pasta; topo = primeiro `module` do arquivo aberto) → `nextpnr-himbaechel --device GW1NR-LV9QN88PC6/I5 --vopt family=GW1N-9C --vopt cst=…` → `gowin_pack -d GW1N-9C`, gerando `<nome>.fs` (intermediários em `build/`). Um `CompilerThread` por passo, encadeados por `on_success`.
+- Ctrl+E: sintetiza e grava com `openFPGALoader -b tangnano9k` pelo USB-JTAG da placa (sem porta serial). SRAM por padrão; menu Debug → "Tang Nano 9K: gravar na flash" (QSettings `fpga/flash`) acrescenta `-f`.
+- Ferramentas: OSS CAD Suite, procurado no PATH, em `C:\oss-cad-suite\bin` e em `~\oss-cad-suite\bin`. Faltando, a IDE explica como instalar e não baixa nada. Card "OSS CAD Suite" no Gerenciador de Placas (Verificar).
+- Destaque `VerilogHighlighter` em `ui/editor.py`; perfil da placa para o assistente em `core/ai_context.py`.
+- Testes: `tests/test_fpga.py` (subprocess falso, sem placa). **Ainda não testado com a placa nem com o OSS CAD Suite real.** A placa não é detectada pelo USB (o BL702 aparece como FTDI 0403:6010); escolha-a na barra inferior.
 
 ## Pipeline PIC18F4550
 - Compilar (Ctrl+R): `xc8-cc -mcpu=18F4550 -mrom=default,-<BOOTSTART>-7fff`; BOOTSTART lido do dispositivo via HID, fallback **0x62C0**. Com drive USB-uC MSD: `-mcodeoffset=0x2000`.

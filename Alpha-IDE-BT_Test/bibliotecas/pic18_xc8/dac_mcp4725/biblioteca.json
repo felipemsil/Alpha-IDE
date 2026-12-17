@@ -1,0 +1,10 @@
+{
+  "nome": "dac_mcp4725",
+  "versao": "1.0.0",
+  "autor": "Alpha IDE",
+  "descricao": "DAC MCP4725 de 12 bits no I2C (RB0/RB1, junto com o OLED): valor, milivolts, porcentagem, EEPROM, leitura, desligamento e ondas seno/triângulo/rampa.",
+  "tags": ["dac", "analogico", "i2c", "mcp4725"],
+  "plataforma": "pic18_xc8",
+  "incluir": "#include \"dac_mcp4725.h\"",
+  "origem": "ide"
+}

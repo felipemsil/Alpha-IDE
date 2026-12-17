@@ -4,7 +4,9 @@ Orquestra todos os widgets e gerencia o estado da aplicação.
 """
 
 import os
+import sys
 import json
+import shutil
 import subprocess
 from datetime import datetime
 from pathlib import Path
@@ -12,7 +14,8 @@ from pathlib import Path
 from PyQt6.QtWidgets import (
     QMainWindow, QWidget, QVBoxLayout, QHBoxLayout,
     QSplitter, QStackedWidget, QInputDialog, QFileDialog, QMessageBox,
-    QDialog, QLabel, QLineEdit, QPushButton, QMenu
+    QDialog, QLabel, QLineEdit, QPushButton, QMenu,
+    QListWidget, QListWidgetItem
 )
 from PyQt6.QtCore import Qt, QTimer, QSettings, pyqtSlot, QObject, pyqtSignal
 from PyQt6.QtGui import QKeySequence, QShortcut, QAction
@@ -23,7 +26,9 @@ from core.theme import (
 )
 from core.files import FileEntry, default_files
 from core.gpio_env import ScriptRunner, TEMPLATES
-from core.board_detector import BoardDetector
+from core.board_detector import BoardDetector, PicMsdDetector, PicHidDetector, PicHidActiveScanner
+from core.mikroe_hid_session import MikroeHidSession
+from core.tool_installer import ToolInstallWorker
 from ui.menubar    import build_menubar
 from ui.toolbar    import Toolbar
 from ui.sidebar    import Sidebar
@@ -111,16 +116,175 @@ class NewFileDialog(QDialog):
         return self._input.text().strip()
 
 
+# ── Diálogo de identificação de placa CH340 ───────────────────────────────────
+class _Ch340SelectorDialog(QDialog):
+    """
+    Pergunta ao usuário qual placa está conectada via chip CH340.
+    Mostra nomes pré-definidos (placas do usuário) + nomes salvos anteriormente.
+    """
+
+    _PRESETS = [
+        {"name": "ESP32 Screen",             "board_id": "esp32"},
+        {"name": "ESP32 Generic",            "board_id": "esp32"},
+        {"name": "ESP32 UNO",                "board_id": "esp32"},
+        {"name": "Arduino (Nano/Uno/clone)", "board_id": "arduino_uno"},
+    ]
+
+    def __init__(self, port: str, custom_names: list[str], parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("Identificar placa")
+        self.setFixedSize(400, 340)
+        self.setWindowModality(Qt.WindowModality.WindowModal)
+        self.setStyleSheet(f"""
+            QDialog {{ background: #1e1e1e; color: {TEXT_MAIN};
+                       border: 1px solid #3a3a3a; border-radius: 8px; }}
+            QLabel  {{ font-size: 11px; color: #aaa; background: transparent; }}
+            QListWidget {{ background: #141414; border: 1px solid #2a2a2a;
+                           color: #ccc; font-size: 12px; border-radius: 4px; }}
+            QListWidget::item {{ padding: 7px 10px; border-bottom: 1px solid #1e1e1e; }}
+            QListWidget::item:selected {{ background: #264f78; color: #fff; }}
+            QLineEdit {{ background: #111; color: #ddd; border: 1px solid #3a3a3a;
+                         border-radius: 4px; padding: 5px 8px; font-size: 11px; }}
+            QLineEdit:focus {{ border-color: {ACCENT}; }}
+            QPushButton {{ background: #2a2a2a; color: #888; border: none;
+                           border-radius: 3px; padding: 4px 10px; font-size: 11px; }}
+            QPushButton:hover {{ background: #333; color: #ccc; }}
+        """)
+
+        self._chosen_name     = ""
+        self._chosen_board_id = "esp32"
+
+        root = QVBoxLayout(self)
+        root.setContentsMargins(0, 0, 0, 0)
+        root.setSpacing(0)
+
+        # Cabeçalho
+        head = QWidget()
+        head.setFixedHeight(38)
+        head.setStyleSheet("background: #1e1e1e; border-bottom: 1px solid #2a2a2a;")
+        hl = QHBoxLayout(head)
+        hl.setContentsMargins(14, 0, 14, 0)
+        title = QLabel(f"⚡ Placa detectada em {port} — Chip CH340")
+        title.setStyleSheet(f"color: {ACCENT}; font-size: 12px; background: transparent;")
+        hl.addWidget(title)
+        root.addWidget(head)
+
+        body = QWidget()
+        body.setStyleSheet("background: #1e1e1e;")
+        bl = QVBoxLayout(body)
+        bl.setContentsMargins(14, 12, 14, 0)
+        bl.setSpacing(8)
+
+        bl.addWidget(QLabel("Qual placa está conectada nesta porta?"))
+
+        self._list = QListWidget()
+        preset_names = {p["name"] for p in self._PRESETS}
+        all_opts = list(self._PRESETS) + [
+            {"name": n, "board_id": "esp32"}
+            for n in custom_names if n not in preset_names
+        ]
+        for opt in all_opts:
+            item = QListWidgetItem(opt["name"])
+            item.setData(Qt.ItemDataRole.UserRole, opt)
+            self._list.addItem(item)
+        if self._list.count():
+            self._list.setCurrentRow(0)
+        self._list.itemDoubleClicked.connect(lambda _: self.accept())
+        bl.addWidget(self._list)
+
+        add_row = QHBoxLayout()
+        add_row.setSpacing(6)
+        self._new_name_edit = QLineEdit()
+        self._new_name_edit.setPlaceholderText("+ Adicionar novo nome...")
+        add_row.addWidget(self._new_name_edit, 1)
+        btn_add = QPushButton("Adicionar")
+        btn_add.clicked.connect(self._add_custom)
+        add_row.addWidget(btn_add)
+        bl.addLayout(add_row)
+
+        root.addWidget(body, 1)
+
+        # Rodapé
+        foot = QWidget()
+        foot.setFixedHeight(46)
+        foot.setStyleSheet("background: #1e1e1e; border-top: 1px solid #2a2a2a;")
+        fl = QHBoxLayout(foot)
+        fl.setContentsMargins(14, 8, 14, 8)
+        fl.setSpacing(8)
+        fl.addStretch(1)
+        btn_later = QPushButton("Selecionar depois")
+        btn_later.clicked.connect(self.reject)
+        btn_ok = QPushButton("Confirmar")
+        btn_ok.setStyleSheet(f"""
+            QPushButton {{ background: {ACCENT_DIM}; color: #ffccc0;
+                border: none; border-radius: 4px; padding: 4px 14px; font-size: 12px; }}
+            QPushButton:hover {{ background: #6a1e1e; }}
+        """)
+        btn_ok.clicked.connect(self.accept)
+        fl.addWidget(btn_later)
+        fl.addWidget(btn_ok)
+        root.addWidget(foot)
+
+    def _add_custom(self):
+        name = self._new_name_edit.text().strip()
+        if not name:
+            return
+        for i in range(self._list.count()):
+            if self._list.item(i).text() == name:
+                self._list.setCurrentRow(i)
+                self._new_name_edit.clear()
+                return
+        item = QListWidgetItem(name)
+        item.setData(Qt.ItemDataRole.UserRole, {"name": name, "board_id": "esp32"})
+        self._list.addItem(item)
+        self._list.setCurrentItem(item)
+        self._new_name_edit.clear()
+
+    def accept(self):
+        current = self._list.currentItem()
+        if current:
+            data = current.data(Qt.ItemDataRole.UserRole)
+            self._chosen_name     = data["name"]
+            self._chosen_board_id = data["board_id"]
+        super().accept()
+
+    def chosen_name(self) -> str:
+        return self._chosen_name
+
+    def chosen_board_id(self) -> str:
+        return self._chosen_board_id
+
+
 # ── Janela principal ──────────────────────────────────────────────────────────
 class MainWindow(QMainWindow):
-    AUTOSAVE_INTERVAL_MS = 10 * 60 * 1000  # 10 min
+    def showEvent(self, event):
+        super().showEvent(event)
+        from PyQt6.QtGui import QGuiApplication
+        if sys.platform == "win32" and QGuiApplication.platformName() == "windows":
+            from core.theme import apply_native_titlebar
+            apply_native_titlebar(int(self.winId()))
+            self._sharp_taskbar_icon()
+            if not getattr(self, "_icon_follows_screen", False):
+                # Outra escala de tela pede outro tamanho na barra de tarefas.
+                self.windowHandle().screenChanged.connect(lambda _screen: self._sharp_taskbar_icon())
+                self._icon_follows_screen = True
+
+    def _sharp_taskbar_icon(self):
+        from core.paths import icon_path
+        from core.theme import apply_taskbar_icon
+        icons = apply_taskbar_icon(int(self.winId()), icon_path())
+        if icons:
+            self._taskbar_icons = icons  # vivos enquanto a janela existir
 
     def __init__(self):
         super().__init__()
-        self.setWindowTitle("GPIO IDE")
+        self.setWindowTitle("Alpha IDE")
         self.resize(1100, 680)
         self.setMinimumSize(800, 560)
         self.setStyleSheet(GLOBAL_QSS)
+        from PyQt6.QtGui import QIcon
+        from core.paths import icon_path
+        self.setWindowIcon(QIcon(icon_path()))
 
         # Configurações persistentes
         self._settings = QSettings("OrangePiGPIO", "IDE")
@@ -129,11 +293,13 @@ class MainWindow(QMainWindow):
         self._files: dict[str, FileEntry] = {}
         self._open_tabs: list[str] = []
         self._active: str = ""
+        from core.paths import projects_root
         self._project_dir = Path(
-            self._settings.value("project_dir",
-                                 str(Path.home() / "programas"))
+            self._settings.value("project_dir", str(projects_root()))
         )
         self._project_dir.mkdir(parents=True, exist_ok=True)
+        # Mapeia filename → Path completo para arquivos abertos de fora do project_dir
+        self._file_paths: dict[str, Path] = {}
 
         # Recentes: lista de caminhos absolutos (máx 10)
         self._recents: list[str] = json.loads(
@@ -146,20 +312,75 @@ class MainWindow(QMainWindow):
         self._bridge.output_ready.connect(self._on_runner_output)
         self._bridge.finished.connect(self._on_runner_finished)
 
-        # Detector de placas USB
+        # Detector de placas USB (serial)
         self._detector = BoardDetector(self)
+        self._ch340_active_port: str  = ""   # porta COM com placa CH340 identificada
+        self._active_board_port: str  = ""   # porta COM da última placa detectada automaticamente
+
+        # Detector de PIC18F4550 em modo bootloader MSD (USB-uC)
+        self._pic_detector = PicMsdDetector(self)
+        self._pic_boot_drive: str = ""      # letra do drive ex: "E:"
+
+        # Detector de PIC18F4550 em modo bootloader HID mikroElektronika
+        self._pic_hid_detector = PicHidDetector(self)
+        self._pic_hid_detected: bool = False
+        # BOOTSTART lido do dispositivo via protocolo HID (0 = não lido ainda)
+        # Alimenta -mrom=default,-<bootstart>-7fff na compilação (Tarefa 80)
+        # Persistido em QSettings para compilações offline (Otimização #1)
+        saved = int(self._settings.value("pic/hid_bootstart", 0) or 0)
+        self._pic_hid_bootstart: int = saved
+        # Sessão HID persistente (Tarefa 84) — mantém bootloader segurado
+        self._hid_session: MikroeHidSession | None = None
+        self._pending_hid_upload: Path | None = None   # upload enfileirado antes da sessão conectar
+        # Segura o bootloader ao detectar. Desliga depois de gravar/liberar,
+        # para o programa rodar nos próximos resets; o Ctrl+E religa.
+        self._hid_auto_hold: bool = True
+
+        # Bibliotecas instaladas por plataforma (menu "Adicionar biblioteca")
+        self._libs_cache: dict[str, list] = {}
+
+        # Compilação em andamento (qualquer toolchain) — evita Ctrl+R duplo
+        self._compile_thread = None
+        self._compile_on_success = None
+        # True enquanto o editor carrega um arquivo — ignora modificationChanged
+        self._loading_editor = False
 
         self._build_ui()
+        from ui.ai_controller import AiController
+        self._ai = AiController(self, self._ai_panel)
         self._connect_signals()
         self._setup_shortcuts()
-        self._start_autosave()
 
         # Carrega sessão anterior ou exibe tela inicial
         self._load_project_or_defaults()
         self._refresh_all()
 
-        # Inicia detecção de placas USB
+        # Inicia detecção de placas USB (serial), PIC HID mikroElektronika e PIC MSD (USB-uC legado)
         QTimer.singleShot(400, self._detector.start)
+        QTimer.singleShot(600, self._pic_detector.start)
+        QTimer.singleShot(800, self._pic_hid_detector.start)
+
+        # Verifica e instala ferramentas ausentes em background, sem bloquear UI.
+        # Delay de 2 s garante que a janela esteja visível e responsiva primeiro.
+        QTimer.singleShot(2000, self._start_background_tool_install)
+
+    # ── Startup: instalação automática de ferramentas ─────────────────────────
+    def _start_background_tool_install(self):
+        """Instala ferramentas ausentes em background sem travar a UI."""
+        self._tool_install_worker = ToolInstallWorker()
+        self._tool_install_worker.progress.connect(
+            lambda msg: self._bottom.log(msg, "info")
+        )
+        self._tool_install_worker.tool_done.connect(
+            lambda name, ok, detail: self._bottom.log(
+                f"{'✓' if ok else '✗'} {name}" + ("" if ok else f": {detail}"),
+                "ok" if ok else "warn",
+            )
+        )
+        self._tool_install_worker.all_done.connect(
+            lambda: self._bottom.log("Ferramentas verificadas.", "muted")
+        )
+        self._tool_install_worker.start()
 
     # ── Construção da UI ──────────────────────────────────────────────────────
     def _build_ui(self):
@@ -226,9 +447,15 @@ class MainWindow(QMainWindow):
         splitter = QSplitter(Qt.Orientation.Horizontal, self)
         splitter.addWidget(self._sidebar)
         splitter.addWidget(self._editor_stack)
+        from ui.ai_panel import AiPanel
+        self._ai_panel = AiPanel(self)
+        splitter.addWidget(self._ai_panel)
+        self._ai_panel.hide()
+        self._main_splitter = splitter
         splitter.setStretchFactor(0, 0)
         splitter.setStretchFactor(1, 1)
-        splitter.setSizes([192, 800])
+        splitter.setChildrenCollapsible(False)
+        splitter.setSizes([260, 800, 380])
         splitter.setStyleSheet("QSplitter::handle { background: #222; width: 1px; }")
         root.addWidget(splitter, 1)
 
@@ -247,14 +474,17 @@ class MainWindow(QMainWindow):
         sid = self._sidebar
 
         # Toolbar
-        tb.new_file.connect(self._cmd_new_file)
+        tb.new_file.connect(self._show_new_project_dialog)
         tb.open_file.connect(self._cmd_open_file)
         tb.save_file.connect(self._cmd_save)
         tb.verify.connect(self._cmd_verify)
         tb.upload.connect(self._cmd_run_script)
-        tb.gpio_map.connect(lambda: self._bottom.log("Abrindo mapa GPIO...", "info"))
         tb.terminal.connect(lambda: self._bottom._switch(0))
         tb.settings.connect(self._cmd_settings)
+        tb.ai_chat.connect(self._toggle_ai_chat)
+        self._ai_panel.close_requested.connect(self._toggle_ai_chat)
+        mb["ai_chat"].triggered.connect(self._toggle_ai_chat)
+        mb["git_versions"].triggered.connect(self._cmd_git_versions)
 
         # Tela inicial
         self._welcome.new_project.connect(self._show_new_project_dialog)
@@ -304,12 +534,13 @@ class MainWindow(QMainWindow):
         mb["tmpl_pic_isr"].triggered.connect(
             lambda: self._cmd_open_template("pic18_interrupts"))
         mb["pic_upload_hex"].triggered.connect(self._cmd_pic_upload_hex)
+        mb["pic_hid_reboot"].triggered.connect(self._cmd_pic_hid_reboot)
         mb["pic_check_tools"].triggered.connect(self._cmd_pic_check_tools)
-        mb["gpio_map"].triggered.connect(lambda: self._bottom.log("Abrindo mapa GPIO...", "info"))
         mb["find"].triggered.connect(self._toggle_find_bar)
         mb["format"].triggered.connect(self._cmd_format)
         mb["board_manager"].triggered.connect(self._cmd_board_manager)
-        mb["lib_manager"].triggered.connect(self._cmd_library_manager)
+        mb["lib_manager"].triggered.connect(lambda: self._cmd_library_manager())
+        self._menubar._menus["add_lib"].aboutToShow.connect(self._popular_menu_adicionar_biblioteca)
         mb["debug"].triggered.connect(self._cmd_debug)
         mb["plotter"].triggered.connect(lambda: self._bottom.open_extra("Plotter"))
 
@@ -349,16 +580,31 @@ class MainWindow(QMainWindow):
         self._statusbar.language_changed.connect(self._on_lang_changed)
         self._statusbar.board_changed.connect(self._on_board_changed)
 
-        # Editor modificado
-        self._editor.document().contentsChanged.connect(self._on_editor_changed)
+        # Editor modificado — modificationChanged segue o undo stack do documento
+        # (setPlainText zera; desfazer até o estado salvo também zera)
+        self._editor.document().modificationChanged.connect(self._on_editor_changed)
 
-        # Detector de placas USB
+        # Detector de placas USB (serial)
         self._detector.board_connected.connect(self._on_board_usb_connected)
         self._detector.board_disconnected.connect(self._on_board_usb_disconnected)
         self._detector.pyserial_missing.connect(self._on_pyserial_missing)
+        # TODO: reavaliar diferenciação CH340 se necessário no futuro
+        # self._detector.ambiguous_board_detected.connect(self._on_ch340_detected)
+        # self._statusbar.remap_port.connect(self._cmd_remap_ch340_port)
+
+        # Detector de PIC18F4550 modo bootloader MSD (USB-uC)
+        self._pic_detector.pic_drive_found.connect(self._on_pic_drive_found)
+        self._pic_detector.pic_drive_lost.connect(self._on_pic_drive_lost)
+
+        # Detector de PIC18F4550 modo bootloader HID (mikroElektronika)
+        self._pic_hid_detector.pic_hid_found.connect(self._on_pic_hid_found)
+        self._pic_hid_detector.pic_hid_lost.connect(self._on_pic_hid_lost)
+        self._pic_hid_detector.hid_unavailable.connect(
+            lambda msg: self._bottom.log(f"[HID] {msg}", "warn")
+        )
 
     def _setup_shortcuts(self):
-        QShortcut(QKeySequence("Ctrl+N"), self).activated.connect(self._cmd_new_file)
+        QShortcut(QKeySequence("Ctrl+N"), self).activated.connect(self._show_new_project_dialog)
         QShortcut(QKeySequence("Ctrl+O"), self).activated.connect(self._cmd_open_file)
         QShortcut(QKeySequence("Ctrl+S"), self).activated.connect(self._cmd_save)
         QShortcut(QKeySequence("Ctrl+Shift+S"), self).activated.connect(self._cmd_save_all)
@@ -366,42 +612,10 @@ class MainWindow(QMainWindow):
         QShortcut(QKeySequence("Ctrl+R"), self).activated.connect(self._cmd_verify)
         QShortcut(QKeySequence("Ctrl+E"), self).activated.connect(self._cmd_run_script)
 
-    # ── Autosave ──────────────────────────────────────────────────────────────
-    def _start_autosave(self):
-        self._autosave_timer = QTimer(self)
-        self._autosave_timer.timeout.connect(self._do_autosave)
-        self._autosave_timer.start(self.AUTOSAVE_INTERVAL_MS)
-
-        self._countdown_timer = QTimer(self)
-        self._countdown_timer.timeout.connect(self._update_autosave_badge)
-        self._countdown_timer.start(60_000)
-        self._autosave_remaining = self.AUTOSAVE_INTERVAL_MS
-
-    def _update_autosave_badge(self):
-        self._autosave_remaining = max(0, self._autosave_remaining - 60_000)
-        mins = round(self._autosave_remaining / 60_000)
-        if mins > 0:
-            self._toolbar.set_autosave_badge(f"próximo autosave: {mins} min")
-        else:
-            self._toolbar.set_autosave_badge("salvando...", False)
-
-    def _do_autosave(self):
-        self._autosave_remaining = self.AUTOSAVE_INTERVAL_MS
-        ts = datetime.now().strftime("%H:%M")
-        self._save_all_to_disk()
-        self._bottom.log(f"[autosave] Salvo automaticamente às {ts}", "warn")
-        self._statusbar.set_save_status(f"Salvo {ts}")
-        self._toolbar.set_autosave_badge(f"autosalvo às {ts}", saved=True)
-        QTimer.singleShot(3000, lambda: self._toolbar.set_autosave_badge("próximo autosave: 10 min"))
-
     # ── Projeto / Recentes ────────────────────────────────────────────────────
     def _load_project_or_defaults(self):
-        last_file = self._settings.value("session/last_file", "")
-        last_path = Path(last_file) if last_file else None
-
-        if last_path and last_path.exists():
-            self._restore_last_file(last_path)
-        # else: tela inicial é exibida pelo _refresh_all
+        # Sempre inicia com tela inicial — o usuário escolhe via recentes ou abrindo
+        pass
 
     def _restore_last_file(self, last_path: Path):
         name = last_path.name
@@ -420,14 +634,21 @@ class MainWindow(QMainWindow):
             saved_lang  = self._settings.value(f"{file_key}/language",  "")
 
             from ui.statusbar import BOARD_BY_ID as _BID
-            from ui.new_project_dialog import BOARD_LANGS
+            _BOARD_LANGS = {
+                "rpi_pico":        ["Python", "C"],
+                "rpi_pico2":       ["Python", "C"],
+                "esp32":           ["C"],
+                "esp32s3":         ["C"],
+                "esp32c3":         ["C"],
+                "arduino_r4_wifi": ["C"],
+                "pic18f4550":      ["C"],
+            }
 
             if saved_board and saved_board in _BID:
                 board   = _BID[saved_board]
-                allowed = BOARD_LANGS.get(saved_board, ["Python", "C"])
+                allowed = _BOARD_LANGS.get(saved_board, ["Python", "C"])
                 lang    = saved_lang if saved_lang in allowed else board.get("lang", allowed[0])
                 self._statusbar.set_board(saved_board)
-                self._toolbar.set_gpio_map_enabled(board.get("gpio_map", False))
                 self._statusbar.set_language(lang)
                 self._editor.set_language("python" if lang == "Python" else "c")
             else:
@@ -439,7 +660,12 @@ class MainWindow(QMainWindow):
     def _show_new_project_dialog(self):
         from ui.new_project_wizard import NewProjectWizard
 
-        wiz = NewProjectWizard(self)
+        # Pré-seleciona placa se já houver uma conectada via USB
+        detected_id = ""
+        if self._detector.connected_boards:
+            detected_id = next(iter(self._detector.connected_boards.values()))["board"]["id"]
+
+        wiz = NewProjectWizard(self, detected_board_id=detected_id)
         if not wiz.exec():
             return   # cancelado — fica na tela inicial
 
@@ -449,13 +675,25 @@ class MainWindow(QMainWindow):
         folder       = wiz.project_folder
         filename     = wiz.filename       # ex: "blink_led.py"
 
-        # Atualiza pasta de projetos se o usuário escolheu outra
-        import pathlib
-        folder_path = pathlib.Path(folder)
+        # Estrutura canônica: <folder>/<name>/<name>.<ext>
+        # Para todos os tipos (py, c, ino) — satisfaz regra Arduino e organiza tudo igual.
+        from pathlib import Path as _Path
+        folder_path = _Path(folder) / name
+        if folder_path.exists():
+            from PyQt6.QtWidgets import QMessageBox
+            box = QMessageBox(self)
+            box.setWindowModality(Qt.WindowModality.WindowModal)
+            box.setWindowTitle("Projeto já existe")
+            box.setText(f"A pasta '{name}' já existe.\nSobrescrever?")
+            box.setStandardButtons(
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel
+            )
+            if box.exec() != QMessageBox.StandardButton.Yes:
+                return
         folder_path.mkdir(parents=True, exist_ok=True)
-        if folder_path != self._project_dir:
-            self._project_dir = folder_path
-            self._settings.setValue("project_dir", str(folder_path))
+
+        self._project_dir = folder_path
+        self._settings.setValue("project_dir", str(folder_path))
 
         # Resolve board label ANTES do fallback (para o cabeçalho)
         from ui.statusbar import BOARD_BY_ID as _BID
@@ -472,6 +710,19 @@ class MainWindow(QMainWindow):
         board_id = raw_board_id or {
             "python": "rpi_pico", "c": "esp32", "ino": "arduino_r4_wifi"
         }[lang]
+
+        # Grava alphaide.json — fonte de verdade da placa alvo do projeto
+        import json as _json
+        _bootloader = "mikroe_hid" if board_id == "pic18f4550" else ""
+        _meta = {
+            "nome":       name,
+            "linguagem":  lang,
+            "placa":      board_id,
+            "bootloader": _bootloader,
+        }
+        (folder_path / "alphaide.json").write_text(
+            _json.dumps(_meta, indent=2, ensure_ascii=False), encoding="utf-8"
+        )
 
         self._settings.setValue("last_board_id", board_id)
         self._create_project_file(
@@ -498,23 +749,28 @@ class MainWindow(QMainWindow):
         entry   = FileEntry(name)
         entry.set_plain(content)
         self._files[name] = entry
-        self._open_tabs.append(name)
-        self._active = name
 
-        board = _BID.get(board_id, _BID["orangepi4pro"])
-        self._statusbar.set_board(board_id)
-        self._toolbar.set_gpio_map_enabled(board.get("gpio_map", False))
-        self._statusbar.set_language(language)
-        self._editor.set_language("python" if language == "Python" else "c")
+        board = _BID.get(board_id, _BID.get("esp32", list(_BID.values())[0]))
 
         # Guarda pendente para salvar no QSettings quando o arquivo for gravado
         self._pending_file_board = board_id
         self._pending_file_lang  = language
 
+        # Salva em disco antes de abrir (garante que o arquivo existe com conteúdo)
+        self._save_to_disk(name)
+
+        # Abre no editor (adiciona aba, carrega conteúdo, atualiza recentes)
+        self._open_file(name)
+
+        # Ajusta statusbar e toolbar para a placa/linguagem do projeto
+        self._statusbar.set_board(board_id)
+        self._statusbar.set_language(language)
+        self._editor.set_language("python" if language == "Python" else "c")
+
         self._bottom.log(
             f"Projeto: {name}  |  {board['label']}  |  {language}", "info"
         )
-        self._show_editor()
+        self._atualizar_aba_dispositivo()
 
     def _save_file_settings(self, filepath: str, board_id: str, language: str):
         key = self._file_settings_key(filepath)
@@ -527,25 +783,25 @@ class MainWindow(QMainWindow):
         h = hashlib.md5(filepath.encode()).hexdigest()[:10]
         return f"files/{h}"
 
+    def _saved_project_board_id(self) -> str:
+        """board_id salvo no QSettings para o arquivo ativo, ou '' se não houver.
+        Persiste independente de qual placa USB estiver conectada agora."""
+        if not self._active:
+            return ""
+        path = self._full_path(self._active)
+        key  = self._file_settings_key(str(path))
+        return self._settings.value(f"{key}/board_id", "")
+
+    def _get_project_board_id(self) -> str:
+        """Placa ALVO do projeto ativo — fonte: QSettings (gravado na criação).
+        Nunca usa a placa USB conectada; use _active_board_port para upload."""
+        saved = self._saved_project_board_id()
+        return saved if saved else self._statusbar.current_board["id"]
+
     def _make_stub(self, board_id: str, language: str, filename: str) -> str:
         base = Path(filename).stem
         if language == "Python":
             stubs = {
-                "orangepi4pro": (
-                    "#!/usr/bin/env python\n"
-                    "# -*- coding: utf-8 -*-\n"
-                    f"# {base} -- Orange Pi 4 Pro\n\n"
-                    "import OPi.GPIO as GPIO\n"
-                    "from time import sleep\n\n"
-                    "GPIO.setboard(GPIO.PCPCPLUS)\n"
-                    "GPIO.setmode(GPIO.BCM)\n\n"
-                    "try:\n"
-                    "    pass\n"
-                    "except KeyboardInterrupt:\n"
-                    "    pass\n"
-                    "finally:\n"
-                    "    GPIO.cleanup()\n"
-                ),
                 "rpi_pico": (
                     "# -*- coding: utf-8 -*-\n"
                     f"# {base} -- Raspberry Pi Pico (MicroPython)\n\n"
@@ -610,13 +866,27 @@ class MainWindow(QMainWindow):
                     "}\n"
                 ),
                 "pic18f4550": (
-                    f"/* {base} -- PIC18F4550 (XC8 / mikroC PRO) */\n"
-                    "#pragma config FOSC=HSPLL_HS, PLLDIV=5, CPUDIV=OSC1_PLL2\n"
-                    "#pragma config WDT=OFF, MCLRE=ON, LVP=OFF\n\n"
+                    f"/* {base} -- PIC18F4550 (XC8 2.x)\n"
+                    " * Bootloader: mikroElektronika HID (VID=0x1234, PID=0x0001)\n"
+                    " * Cristal: 8 MHz\n"
+                    " *\n"
+                    " * NAO incluir #pragma config — os config bits ja foram gravados\n"
+                    " * pelo bootloader via ICSP (NOTAS_MIKROE_HID.md).\n"
+                    " *\n"
+                    " * Compilar: xc8-cc -mcpu=18F4550 main.c -o main.hex\n"
+                    " *   (sem -mcodeoffset: bootloader fica no FIM da memoria, 0x7800+)\n"
+                    " *   (a IDE compila sem offset automaticamente via Ctrl+R)\n"
+                    " *\n"
+                    " * Gravar: Ctrl+R (compilar) -> Ctrl+E (gravar .hex via bootloader HID)\n"
+                    " */\n\n"
                     "#include <xc.h>\n"
-                    "#define _XTAL_FREQ 48000000UL\n\n"
+                    "#define _XTAL_FREQ 8000000UL   /* cristal real: 8 MHz */\n\n"
                     "void main(void) {\n"
-                    "    // seu codigo aqui\n"
+                    "    TRISDbits.TRISD0 = 0;   /* RD0 como saida (LED) */\n"
+                    "    LATDbits.LATD0   = 0;\n\n"
+                    "    while (1) {\n"
+                    "        /* seu codigo aqui */\n"
+                    "    }\n"
                     "}\n"
                 ),
             }
@@ -632,6 +902,7 @@ class MainWindow(QMainWindow):
         elif name.lower().endswith(".hex"):
             self._editor.set_language("hex")
             self._statusbar.set_language("HEX")
+        self._atualizar_aba_dispositivo()
 
     def _show_welcome(self):
         """Exibe a tela inicial (sem projeto aberto)."""
@@ -653,6 +924,7 @@ class MainWindow(QMainWindow):
         stub  = self._make_stub(board_id, language, name)
         entry = FileEntry(name)
         entry.set_plain(stub)
+        entry.modified = True   # ainda não existe em disco
         self._files[name] = entry
         self._open_tabs.append(name)
         self._active = name
@@ -698,25 +970,42 @@ class MainWindow(QMainWindow):
             return "hex"
         return "none"
 
+    def _full_path(self, name: str) -> Path:
+        """Caminho absoluto do arquivo: usa path rastreado individualmente ou project_dir."""
+        return self._file_paths.get(name, self._project_dir / name)
+
+    @staticmethod
+    def _xc8_hex_path(src: Path) -> Path:
+        """Caminho absoluto do .hex gerado pelo XC8: sempre ao lado do .c fonte."""
+        return src.with_suffix(".hex")
+
     def _load_editor(self, name: str):
         entry = self._files.get(name)
         if not entry:
             return
         self._editor.blockSignals(True)
-        lang = self._lang_for(name)
-        self._editor.set_language(lang)
-        self._editor.load_lines(entry.lines)
-        self._editor.blockSignals(False)
+        self._loading_editor = True
+        try:
+            lang = self._lang_for(name)
+            self._editor.set_language(lang)
+            self._editor.load_lines(entry.lines)
+            # setPlainText zera o flag — restaura o estado real da entrada
+            self._editor.document().setModified(entry.modified)
+        finally:
+            self._loading_editor = False
+            self._editor.blockSignals(False)
         # Status bar
         display = {"python": "Python", "c": "C", "hex": "HEX", "none": "Text"}.get(lang, "Text")
         if "Makefile" in name:
             display = "Makefile"
         self._statusbar.set_language(display)
 
-    def _on_editor_changed(self):
+    def _on_editor_changed(self, modified: bool):
+        if self._loading_editor:
+            return
         if self._active and self._active in self._files:
-            self._files[self._active].modified = True
-            self._tabbar.set_modified(self._active, True)
+            self._files[self._active].modified = modified
+            self._tabbar.set_modified(self._active, modified)
 
     def _on_lang_changed(self, lang_display: str):
         """Troca o highlight do editor quando usuário seleciona linguagem na statusbar."""
@@ -724,19 +1013,25 @@ class MainWindow(QMainWindow):
         lang = mapping.get(lang_display, "none")
         self._editor.set_language(lang)
         self._bottom.log(f"Linguagem: {lang_display}", "muted")
+        self._atualizar_aba_dispositivo()
 
     def _on_board_changed(self, board: dict):
         """Chamado quando o usuário troca a placa manualmente na statusbar."""
-        is_orangepi4 = board["id"] == "orangepi4pro"
-        self._toolbar.set_gpio_map_enabled(is_orangepi4)
         lang = board["lang"]
         mapping = {"Python": "python", "C": "c"}
         self._editor.set_language(mapping.get(lang, "python"))
         self._bottom.log(
             f"Placa: {board['label']} ({board['chip']})  |  Linguagem: {lang}", "info"
         )
-        if not is_orangepi4:
-            self._bottom.log("Mapa GPIO desabilitado para esta placa.", "muted")
+        self._atualizar_aba_dispositivo()
+
+        # Persiste a escolha manual no QSettings do arquivo ativo
+        # para que _get_project_board_id() reflita a nova escolha.
+        if self._active:
+            path = self._full_path(self._active)
+            key  = self._file_settings_key(str(path))
+            saved_lang = self._settings.value(f"{key}/language", lang)
+            self._save_file_settings(str(path), board["id"], saved_lang)
 
     @pyqtSlot(dict, str)
     def _on_board_usb_connected(self, board: dict, port: str):
@@ -744,19 +1039,44 @@ class MainWindow(QMainWindow):
         firmware = board.get("firmware", "")
         label    = board["label"]
         chip     = board["chip"]
+        lang     = board["lang"]
 
-        # Atualiza seletor de placa na statusbar
-        self._statusbar.set_board(board["id"])
-
-        # Aplica linguagem e estado do mapa GPIO
-        is_orangepi4 = board["id"] == "orangepi4pro"
-        self._toolbar.set_gpio_map_enabled(is_orangepi4)
-        lang = board["lang"]
-        self._editor.set_language("python" if lang == "Python" else "c")
-        self._statusbar.set_language(lang)
+        # Só sobrescreve a placa da statusbar se não há projeto ativo com board diferente.
+        # A placa conectada via USB é para UPLOAD — não deve mudar a placa ALVO do projeto.
+        saved = self._saved_project_board_id()
+        applied = not saved or saved == board["id"]
+        if applied:
+            self._statusbar.set_board(board["id"])
+            self._editor.set_language("python" if lang == "Python" else "c")
+            self._statusbar.set_language(lang)
+        else:
+            # Placa conectada ≠ placa alvo do projeto — avisa mas não altera
+            from ui.statusbar import BOARD_BY_ID as _BID
+            proj_label = _BID.get(saved, {}).get("label", saved)
+            self._bottom.log(
+                f"⚠ Placa detectada ({label}) ≠ placa alvo do projeto ({proj_label}).\n"
+                "  Compilação (Ctrl+R) usará a placa correta do projeto.\n"
+                "  Conecte a placa certa antes de gravar (Ctrl+E).",
+                "warn"
+            )
 
         # Atualiza status de conexão
         self._statusbar.set_connection(True)
+
+        # Guarda a porta detectada — usada como prioridade no upload
+        self._active_board_port = port
+
+        # Rastreia porta CH340 para permitir reatribuição via botão direito
+        if chip == "CH340":
+            self._ch340_active_port = port
+            self._statusbar.set_remap_port_enabled(True)
+        else:
+            self._ch340_active_port = ""
+            self._statusbar.set_remap_port_enabled(False)
+
+        # Pré-preenche a porta no monitor serial (usuário ainda precisa clicar Conectar)
+        saved_baud = int(self._settings.value("serial/baud", 9600))
+        self._bottom.set_serial_port(port, saved_baud)
 
         # Loga no terminal
         self._bottom.log(
@@ -764,16 +1084,49 @@ class MainWindow(QMainWindow):
         )
         if firmware:
             self._bottom.log(f"   Firmware: {firmware}", "muted")
+        if applied:
+            self._bottom.log(
+                f"   Linguagem selecionada automaticamente: {lang}", "muted"
+            )
         self._bottom.log(
-            f"   Linguagem selecionada automaticamente: {lang}", "muted"
+            f"   Monitor serial: abra a aba 'Saída Serial' e clique 'Conectar'",
+            "muted",
         )
+        self._atualizar_aba_dispositivo()
 
     @pyqtSlot(dict)
     def _on_board_usb_disconnected(self, board: dict):
         """Chamado quando a placa é desconectada."""
         label = board["label"]
         self._statusbar.set_connection(False)
+        self._active_board_port = ""
+        self._bottom.stop_serial()
         self._bottom.log(f"🔌 Placa removida: {label}", "warn")
+        if board.get("chip") == "CH340":
+            self._ch340_active_port = ""
+            self._statusbar.set_remap_port_enabled(False)
+        self._atualizar_aba_dispositivo()
+
+    # ── Aba Dispositivo (Tasks 54/55) ─────────────────────────────────────────
+
+    _MICROPYTHON_BOARDS = frozenset(
+        {"rpi_pico", "rpi_pico2", "esp32", "esp32s3", "esp32c3"}
+    )
+
+    def _deve_mostrar_gerenciador_dispositivo(self) -> bool:
+        board = self._statusbar.current_board
+        board_id = board.get("id", "") if board else ""
+        return (
+            self._editor.current_language() == "python"
+            and board_id in self._MICROPYTHON_BOARDS
+        )
+
+    def _atualizar_aba_dispositivo(self):
+        visible = self._deve_mostrar_gerenciador_dispositivo()
+        self._sidebar.show_device_tab(visible)
+        if visible:
+            self._sidebar.set_device_port(self._active_board_port)
+            self._sidebar.set_device_local_dir(self._project_dir)
 
     @pyqtSlot()
     def _on_pyserial_missing(self):
@@ -784,6 +1137,214 @@ class MainWindow(QMainWindow):
         self._bottom.log(
             "Execute: pip install pyserial", "muted"
         )
+
+    @pyqtSlot(str)
+    def _on_pic_drive_found(self, drive: str):
+        """PIC18F4550 em modo bootloader USB-uC detectado como drive MSD."""
+        self._pic_boot_drive = drive
+        self._statusbar.set_board("pic18f4550")
+        self._statusbar.set_language("C")
+        self._editor.set_language("c")
+        self._statusbar.set_connection(True)
+        self._bottom.log(
+            f"🔴 Placa detectada: PIC18F4550 (modo bootloader) → {drive}", "ok"
+        )
+        self._bottom.log(
+            "   Ctrl+R para compilar com XC8 · Ctrl+E para gravar via USB-uC",
+            "muted"
+        )
+
+    @pyqtSlot(str)
+    def _on_pic_drive_lost(self, drive: str):
+        """Drive MSD do bootloader foi removido."""
+        if self._pic_boot_drive == drive:
+            self._pic_boot_drive = ""
+        self._statusbar.set_connection(False)
+        self._bottom.log(f"🔴 PIC18F4550 bootloader removido ({drive})", "warn")
+
+    def _hid_session_active(self) -> bool:
+        return bool(self._hid_session and self._hid_session.isRunning())
+
+    @pyqtSlot()
+    def _on_pic_hid_found(self):
+        """PIC em modo bootloader enumerou — conecta e segura (como o mikroBootloader)."""
+        self._pic_hid_detected = True
+        self._statusbar.set_board("pic18f4550")
+        self._statusbar.set_language("C")
+        if self._active and self._lang_for(self._active) == "c":
+            self._editor.set_language("c")
+        self._atualizar_aba_dispositivo()
+
+        if self._hid_session_active():
+            return
+        if self._pending_hid_upload is None and not self._hid_auto_hold:
+            self._bottom.log(
+                "PIC passou pelo bootloader — deixando o programa executar. "
+                "Para gravar: Ctrl+E e depois resete o PIC.",
+                "muted",
+            )
+            return
+        if self._mikrobootloader_running():
+            self._bottom.log(
+                "PIC18F4550 em bootloader detectado, mas o mikroBootloader.exe está aberto.\n"
+                "  A IDE não vai conectar: dois programas no mesmo bootloader\n"
+                "  misturam pacotes e corrompem a flash. Feche-o e resete o PIC.",
+                "warn",
+            )
+            return
+        vid, pid = self._pic_hid_detector.detected_ids
+        if vid:
+            self._create_hid_session(vid, pid)
+
+    @pyqtSlot()
+    def _on_pic_hid_lost(self):
+        """Bootloader HID saiu do barramento."""
+        self._pic_hid_detected = False
+        if not self._hid_session_active():
+            self._statusbar.set_connection(False)
+
+    def _create_hid_session(self, vid: int, pid: int):
+        """Conecta ao bootloader e o mantém segurado."""
+        if self._hid_session_active():
+            return
+        session = MikroeHidSession(vid, pid, parent=self)
+        session.connected.connect(self._on_hid_session_connected)
+        session.lost.connect(self._on_hid_session_lost)
+        session.log_line.connect(self._on_runner_output)
+        session.upload_progress.connect(self._on_hid_upload_progress)
+        session.upload_finished.connect(self._on_hid_upload_finished)
+        session.finished.connect(session.deleteLater)
+        self._hid_session = session
+        self._bottom.log(
+            f"Conectando ao PIC18F4550 (VID=0x{vid:04X}, PID=0x{pid:04X})...", "muted"
+        )
+        session.start()
+
+    @pyqtSlot(dict)
+    def _on_hid_session_connected(self, bootinfo: dict):
+        """INFO + BOOT aceitos — bootloader segurado."""
+        boot_start = int(bootinfo.get("BootStart", 0))
+        if boot_start:
+            if self._pic_hid_bootstart and boot_start != self._pic_hid_bootstart:
+                self._bottom.log(
+                    f"  BootStart mudou: 0x{self._pic_hid_bootstart:04X} → "
+                    f"0x{boot_start:04X}. Recompile (Ctrl+R) antes de gravar.",
+                    "warn",
+                )
+            self._pic_hid_bootstart = boot_start
+            self._settings.setValue("pic/hid_bootstart", boot_start)
+        self._statusbar.set_board("pic18f4550")
+        self._statusbar.set_connection(True)
+        self._bottom.log(
+            f"✓ PIC18F4550 conectado e segurado no bootloader "
+            f"(BootStart 0x{boot_start:04X}, EraseBlock {bootinfo.get('EraseBlock', 0)}).\n"
+            "  Ctrl+E grava o .hex  ·  Ferramentas → Reiniciar PIC libera para rodar o programa.",
+            "ok",
+        )
+        if self._pending_hid_upload is not None and self._hid_session:
+            path = self._pending_hid_upload
+            self._pending_hid_upload = None
+            self._send_hid_upload(path)
+
+    @pyqtSlot(bool)
+    def _on_hid_session_lost(self, rebooted: bool):
+        """Sessão terminou (gravou, reiniciou, falhou ou USB removido)."""
+        self._hid_session = None
+        if rebooted:
+            # O programa gravado precisa rodar nos próximos resets
+            self._hid_auto_hold = False
+        self._statusbar.set_connection(False)
+        self._toolbar.set_verify_busy(False)
+
+    def _send_hid_upload(self, hex_path: Path):
+        self._toolbar.set_verify_busy(True)
+        self._bottom.log(f"Gravando {hex_path.name} → PIC18F4550 (HID)...", "info")
+        self._hid_session.request_upload(hex_path)
+
+    # ── CH340 — identificação manual com persistência por porta ──────────────
+
+    @pyqtSlot(str, str)
+    def _on_ch340_detected(self, port: str, vid_pid: str):
+        """
+        Chip ambíguo CH340 detectado. Verifica associação salva ou pede ao usuário.
+        Cada porta COM guarda a escolha de forma persistente via QSettings.
+        """
+        saved_name = self._settings.value(f"ch340_ports/{port}", "")
+        if saved_name:
+            saved_bid = self._settings.value(
+                f"ch340_names/{saved_name}/board_id", "esp32"
+            )
+            board = self._make_ch340_board(saved_name, saved_bid)
+            self._detector.resolve_ambiguous(port, board)
+            self._bottom.log(
+                f"Placa detectada: {saved_name} (CH340, {port}) — lembrado", "ok"
+            )
+            return
+
+        custom_names = self._load_ch340_custom_names()
+        dlg = _Ch340SelectorDialog(port, custom_names, self)
+        if dlg.exec() == QDialog.DialogCode.Accepted:
+            name     = dlg.chosen_name()
+            board_id = dlg.chosen_board_id()
+            # Persiste nome customizado (se não for preset)
+            preset_names = {p["name"] for p in _Ch340SelectorDialog._PRESETS}
+            if name not in preset_names:
+                self._save_ch340_custom_name(name, board_id)
+            # Sempre persiste o board_id do nome (mesmo para presets)
+            self._settings.setValue(f"ch340_names/{name}/board_id", board_id)
+            # Persiste associação porta ↔ nome
+            self._settings.setValue(f"ch340_ports/{port}", name)
+            board = self._make_ch340_board(name, board_id)
+            self._detector.resolve_ambiguous(port, board)
+        else:
+            self._bottom.log(
+                f"⚠ CH340 em {port}: seleção pendente. "
+                "Desconecte e reconecte para selecionar novamente.",
+                "warn",
+            )
+
+    @pyqtSlot()
+    def _cmd_remap_ch340_port(self):
+        """Permite ao usuário corrigir a associação porta ↔ placa CH340."""
+        port = self._ch340_active_port
+        if not port:
+            return
+        custom_names = self._load_ch340_custom_names()
+        dlg = _Ch340SelectorDialog(port, custom_names, self)
+        if dlg.exec() == QDialog.DialogCode.Accepted:
+            name     = dlg.chosen_name()
+            board_id = dlg.chosen_board_id()
+            preset_names = {p["name"] for p in _Ch340SelectorDialog._PRESETS}
+            if name not in preset_names:
+                self._save_ch340_custom_name(name, board_id)
+            self._settings.setValue(f"ch340_names/{name}/board_id", board_id)
+            self._settings.setValue(f"ch340_ports/{port}", name)
+            board = self._make_ch340_board(name, board_id)
+            # Atualiza detecção em memória com o novo board
+            self._detector.resolve_ambiguous(port, board)
+            self._bottom.log(
+                f"Placa reatribuída: {name} (CH340, {port})", "ok"
+            )
+
+    def _make_ch340_board(self, name: str, board_id: str) -> dict:
+        """Constrói o dict de placa para um chip CH340 com nome customizado."""
+        from ui.statusbar import BOARD_BY_ID
+        base  = BOARD_BY_ID.get(board_id, BOARD_BY_ID.get("esp32"))
+        board = base.copy()
+        board["label"]    = name
+        board["chip"]     = "CH340"
+        board["firmware"] = "CH340"
+        return board
+
+    def _load_ch340_custom_names(self) -> list[str]:
+        return json.loads(self._settings.value("ch340_custom_names", "[]"))
+
+    def _save_ch340_custom_name(self, name: str, board_id: str):
+        names = self._load_ch340_custom_names()
+        if name not in names:
+            names.append(name)
+            self._settings.setValue("ch340_custom_names", json.dumps(names))
+        self._settings.setValue(f"ch340_names/{name}/board_id", board_id)
 
     # ── Comandos de arquivo ───────────────────────────────────────────────────
     @pyqtSlot()
@@ -845,6 +1406,7 @@ class MainWindow(QMainWindow):
         entry = FileEntry(name)
         entry.set_plain(content)
         self._files[name] = entry
+        self._file_paths[name] = p   # rastreia caminho absoluto
         if name not in self._open_tabs:
             self._open_tabs.append(name)
             self._tabbar.add_tab(name)
@@ -875,7 +1437,7 @@ class MainWindow(QMainWindow):
         if is_hex:
             self._bottom.log(f"'{name}' aberto em modo leitura (HEX binário).", "muted")
         # Atualiza recentes e mostra editor
-        path = self._project_dir / name
+        path = self._full_path(name)
         if path.exists():
             self._push_recent(str(path))
         else:
@@ -883,37 +1445,71 @@ class MainWindow(QMainWindow):
         self._show_editor()
 
     def _flush_editor_to_file(self, name: str):
+        """Copia o texto do editor para a entrada — só vale para o arquivo ATIVO.
+
+        O editor exibe apenas o arquivo ativo; copiar seu texto para qualquer
+        outra entrada sobrescreveria o conteúdo dela.
+        """
+        if name != self._active:
+            return
         entry = self._files.get(name)
         if entry:
             entry.set_plain(self._editor.toPlainText())
 
+    def _mark_saved(self, name: str):
+        entry = self._files.get(name)
+        if entry:
+            entry.modified = False
+        self._tabbar.set_modified(name, False)
+        if name == self._active:
+            self._editor.document().setModified(False)
+
+    def _save_active(self) -> bool:
+        """Grava o arquivo ativo em disco e limpa o indicador de modificação."""
+        if not self._active or self._active not in self._files:
+            return False
+        self._flush_editor_to_file(self._active)
+        if not self._save_to_disk(self._active):
+            return False
+        self._mark_saved(self._active)
+        return True
+
+    def _save_modified_files(self) -> list[str]:
+        """Grava todos os arquivos com alterações. Retorna os nomes salvos."""
+        self._flush_editor_to_file(self._active)
+        saved = []
+        for name, entry in list(self._files.items()):
+            if entry.modified and self._save_to_disk(name):
+                self._mark_saved(name)
+                saved.append(name)
+        return saved
+
     @pyqtSlot()
     def _cmd_save(self):
-        if not self._active:
+        if not self._save_active():
             return
-        self._flush_editor_to_file(self._active)
-        self._files[self._active].modified = False
-        self._tabbar.set_modified(self._active, False)
-        self._save_to_disk(self._active)
         ts = datetime.now().strftime("%H:%M:%S")
         self._bottom.log(f"[salvo] {self._active} às {ts}", "ok")
         self._statusbar.set_save_status(f"Salvo {ts}")
-        self._toolbar.set_autosave_badge(f"salvo às {ts}", saved=True)
-        QTimer.singleShot(3000, lambda: self._toolbar.set_autosave_badge("próximo autosave: 10 min"))
 
     @pyqtSlot()
     def _cmd_save_all(self):
-        for name in self._files:
-            self._flush_editor_to_file(name)
-            self._files[name].modified = False
-            self._tabbar.set_modified(name, False)
-        self._save_all_to_disk()
-        self._bottom.log("[salvo] Todos os arquivos salvos.", "ok")
+        saved = self._save_modified_files()
+        pending = [n for n, f in self._files.items() if f.modified]
+        if pending:
+            self._bottom.log(
+                f"Não foi possível salvar: {', '.join(pending)}", "err"
+            )
+        elif saved:
+            self._bottom.log(f"[salvo] {len(saved)} arquivo(s) salvo(s).", "ok")
+        else:
+            self._bottom.log("Nenhuma alteração para salvar.", "muted")
 
-    def _save_to_disk(self, name: str):
+    def _save_to_disk(self, name: str) -> bool:
         try:
             entry = self._files[name]
-            path = self._project_dir / name
+            path = self._full_path(name)
+            path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(entry.plain_text(), encoding="utf-8")
             # Persiste MCU + linguagem associados ao arquivo (primeira vez que é salvo)
             if hasattr(self, "_pending_file_board"):
@@ -924,12 +1520,10 @@ class MainWindow(QMainWindow):
                 )
                 del self._pending_file_board
                 del self._pending_file_lang
+            return True
         except Exception as e:
             self._bottom.log(f"Erro ao salvar '{name}': {e}", "error")
-
-    def _save_all_to_disk(self):
-        for name in self._files:
-            self._save_to_disk(name)
+            return False
 
     @pyqtSlot()
     def _cmd_close_tab(self):
@@ -949,12 +1543,24 @@ class MainWindow(QMainWindow):
             msg.setWindowModality(Qt.WindowModality.WindowModal)
             if msg.exec() != QMessageBox.StandardButton.Yes:
                 return
+            # Alterações descartadas: volta ao conteúdo do disco para que um
+            # "Salvar tudo" posterior não grave o texto descartado.
+            try:
+                content = self._full_path(name).read_text(
+                    encoding="utf-8", errors="replace"
+                )
+                self._files[name].set_plain(content)
+                self._files[name].modified = False
+            except OSError:
+                self._files.pop(name, None)
         # Bloqueia sinais do tabbar durante a remoção para evitar
         # re-emissão de tab_closed enquanto o widget está sendo destruído
         self._tabbar.blockSignals(True)
         self._tabbar.remove_tab(name)
         self._tabbar.blockSignals(False)
 
+        # _file_paths é mantido: a sidebar ainda pode reabrir o arquivo
+        # e ele precisa continuar apontando para o caminho original.
         self._open_tabs = [t for t in self._open_tabs if t != name]
 
         if self._active == name:
@@ -975,29 +1581,65 @@ class MainWindow(QMainWindow):
 
     @pyqtSlot(str)
     def _cmd_rename_file(self, name: str):
+        if name not in self._files:
+            return
         new_name, ok = QInputDialog.getText(
             self, "Renomear arquivo", "Novo nome:", text=name
         )
+        new_name = new_name.strip()
         if not ok or not new_name or new_name == name:
             return
+        if any(c in new_name for c in '\\/:*?"<>|'):
+            self._bottom.log(f"Nome inválido: '{new_name}'", "warn")
+            return
+
+        old_path = self._full_path(name)
+        new_path = old_path.parent / new_name
+        if new_name in self._files or new_path.exists():
+            self._bottom.log(
+                f"Não foi possível renomear: '{new_name}' já existe.", "warn"
+            )
+            return
+
+        # Renomeia em disco primeiro — só altera o estado se der certo
+        if old_path.exists():
+            try:
+                old_path.rename(new_path)
+            except OSError as e:
+                self._bottom.log(f"Erro ao renomear '{name}': {e}", "err")
+                return
+            # Placa/linguagem salvas por caminho acompanham o arquivo
+            old_key = self._file_settings_key(str(old_path))
+            board_id = self._settings.value(f"{old_key}/board_id", "")
+            if board_id:
+                self._save_file_settings(
+                    str(new_path), board_id,
+                    self._settings.value(f"{old_key}/language", ""),
+                )
+            if str(old_path) in self._recents:
+                self._recents.remove(str(old_path))
+
         self._flush_editor_to_file(name)
         entry = self._files.pop(name)
         entry.name = new_name
         self._files[new_name] = entry
+        self._file_paths.pop(name, None)
+        self._file_paths[new_name] = new_path
+        was_open = name in self._open_tabs
         self._open_tabs = [new_name if t == name else t for t in self._open_tabs]
         if self._active == name:
             self._active = new_name
 
-        # Renomeia em disco
-        old_path = self._project_dir / name
-        new_path = self._project_dir / new_name
-        if old_path.exists():
-            old_path.rename(new_path)
-            self._push_recent(str(new_path))
-
+        self._tabbar.blockSignals(True)
         self._tabbar.remove_tab(name)
-        self._tabbar.add_tab(new_name, active=(self._active == new_name))
-        self._tabbar.set_active(self._active)
+        self._tabbar.blockSignals(False)
+        if was_open:
+            self._tabbar.add_tab(new_name, active=(self._active == new_name))
+            self._tabbar.set_modified(new_name, entry.modified)
+        if self._active:
+            self._tabbar.set_active(self._active)
+        if new_path.exists():
+            self._push_recent(str(new_path))
         self._update_recents_sidebar()
         self._bottom.log(f"Renomeado: '{name}' → '{new_name}'", "info")
 
@@ -1011,92 +1653,629 @@ class MainWindow(QMainWindow):
     def _cmd_verify(self):
         if not self._active:
             return
-        self._flush_editor_to_file(self._active)
-        self._save_to_disk(self._active)
-        self._toolbar.set_verify_busy(True)
+        if self._compile_thread is not None:
+            self._bottom.log("Compilação já em andamento — aguarde terminar.", "muted")
+            return
+        self._save_active()
 
+        # Cada _verify_* inicia um CompilerThread (via _start_compile) ou
+        # retorna cedo com erro; o indicador "ocupado" é controlado lá.
         lang = self._lang_for(self._active)
         if lang == "python":
             self._verify_python()
-        else:
+        elif self._active.endswith(".ino"):
+            self._verify_ino()
+        elif lang == "c":
             self._verify_c()
+        else:
+            self._bottom.log(
+                f"Verificação não disponível para '{self._active}'.", "muted"
+            )
 
+    def _start_compile(self, cmd: list, tool: str, cwd: str | None = None,
+                       output_path: str = "", timeout: int = 120,
+                       on_success=None, hide_line=None):
+        """Roda um compilador em CompilerThread — a UI nunca congela."""
+        from core.xc8_compiler import CompilerThread
+        self._bottom._switch(0)
+        self._toolbar.set_verify_busy(True)
+        thread = CompilerThread(
+            cmd, cwd, output_path, tool=tool, timeout=timeout, parent=self,
+            hide_line=hide_line,
+        )
+        thread.log_line.connect(self._on_runner_output)
+        thread.error_line.connect(self._bottom.log_error)
+        thread.finished_compile.connect(self._on_compile_finished)
+        # deleteLater só após o QThread terminar de fato (não no sinal do run())
+        thread.finished.connect(thread.deleteLater)
+        self._compile_thread = thread
+        self._compile_on_success = on_success
+        thread.start()
+
+    @pyqtSlot(int, str)
+    def _on_compile_finished(self, rc: int, output_path: str):
+        on_success = self._compile_on_success
+        self._compile_thread = None
+        self._compile_on_success = None
         self._toolbar.set_verify_busy(False)
+        if rc == 0:
+            if on_success:
+                on_success(output_path)
+        else:
+            self._bottom.log("Compilação falhou — veja a aba Erros.", "err")
 
     def _verify_c(self):
-        src = self._project_dir / self._active
-        out = self._project_dir / "gpio_app"
-        cmd = ["gcc", str(src), "-o", str(out), "-lwiringPi", "-lpthread", "-Wall"]
-        self._bottom.log(f"$ gcc {self._active} -o gpio_app -lwiringPi -lpthread", "info")
-        try:
-            result = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
-            if result.returncode == 0:
-                self._bottom.log("Compilação concluída sem erros.", "ok")
-                self._bottom.log("$ sudo ./gpio_app", "prompt")
-            else:
-                for line in result.stderr.strip().splitlines():
-                    self._bottom.log(line, "err")
-                    self._bottom.log_error(line)
-        except FileNotFoundError:
-            self._bottom.log("gcc não encontrado. Instale build-essential.", "err")
-        except subprocess.TimeoutExpired:
-            self._bottom.log("Timeout (>30s).", "err")
-        except Exception as e:
-            self._bottom.log(f"Erro: {e}", "err")
+        import sys as _sys
+        src = self._full_path(self._active)
+        board_id = self._get_project_board_id()   # placa do projeto, não USB conectada
+
+        if board_id == "pic18f4550":
+            self._verify_xc8()
+            return
+
+        # Boards que exigem toolchain proprietária — avisa mas tenta gcc mesmo assim
+        if board_id in ("esp32", "esp32s3", "esp32c3"):
+            self._bottom.log(
+                "ESP32: compilação completa requer ESP-IDF (xtensa-esp32-elf-gcc).", "warn"
+            )
+            self._bottom.log(
+                "Tentando verificação de sintaxe com gcc local...", "muted"
+            )
+
+        gcc_path = shutil.which("gcc")
+        if gcc_path is None:
+            self._bottom.log(
+                "gcc não encontrado. "
+                "Instale MinGW/MSYS2 (Windows) ou build-essential (Linux) "
+                "e certifique-se de que o executável está no PATH.",
+                "err",
+            )
+            return
+
+        out = src.parent / (src.stem + (".exe" if _sys.platform == "win32" else ".out"))
+        cmd = [gcc_path, str(src), "-o", str(out), "-Wall"]
+        self._bottom.log(f"$ gcc {self._active} -o {out.name} -Wall", "info")
+        self._start_compile(
+            cmd, "gcc", cwd=str(src.parent), timeout=30,
+            on_success=lambda _p: self._bottom.log(
+                "Compilação concluída sem erros.", "ok"
+            ),
+        )
+
+    def _verify_xc8(self):
+        """Compila o arquivo .c ativo com XC8 para o PIC selecionado."""
+        import sys as _sys
+
+        # Deriva o dispositivo alvo do board_id do PROJETO, não da placa USB conectada.
+        _bid = self._get_project_board_id().upper()
+        mcu = _bid[3:] if _bid.startswith("PIC") else _bid
+
+        xc8 = shutil.which("xc8-cc") or shutil.which("xc8")
+
+        if xc8 is None and _sys.platform == "win32":
+            for base in [
+                r"C:\Program Files\Microchip\xc8",
+                r"C:\Program Files (x86)\Microchip\xc8",
+            ]:
+                bp = Path(base)
+                if bp.exists():
+                    for v in sorted(
+                        (v for v in bp.iterdir() if v.is_dir()),
+                        key=lambda v: v.name, reverse=True,
+                    ):
+                        cand = v / "bin" / "xc8-cc.exe"
+                        if cand.exists():
+                            xc8 = str(cand)
+                            break
+                if xc8:
+                    break
+
+        if xc8 is None:
+            self._bottom.log(
+                "XC8 não encontrado. Instale o MPLAB XC8 Compiler (gratuito):\n"
+                "  microchip.com/en-us/tools-resources/develop/mplab-xc-compilers\n"
+                r"  Caminho padrão: C:\Program Files\Microchip\xc8\vX.XX\bin\xc8-cc.exe",
+                "err"
+            )
+            self._bottom.log(
+                "Ou use Ferramentas → Gerenciador de Placas → XC8 Compiler para verificar.",
+                "muted"
+            )
+            return
+
+        src     = self._full_path(self._active)
+        out_hex = self._xc8_hex_path(src)   # .hex ao lado do .c (mesma pasta)
+
+        # XC8 v2+/v3+ (LLVM) — controle de memória via flags, sem .lkr:
+        #
+        #   USB-uC MSD  → -mcodeoffset=0x2000: bootloader no INÍCIO (0x0000-0x1FFF),
+        #     app começa em word 0x2000 = byte 0x4000.
+        #   Todos os outros casos (HID detectado OU sem device) → -mrom=default,-BOOTSTART-7fff:
+        #     exclui BOOTSTART-0x7FFF do mapa; app usa 0x0000-(BOOTSTART-1).
+        #     BOOTSTART preferencial: lido do dispositivo via protocolo HID (Tarefa 80).
+        #     Fallback: 0x62C0 (confirmado via analyze_hex em USB HID Bootloader_8Mhz.hex, T79).
+        #     NOTA: --ROM= (legada v1.xx) gera warning (2044) no v2+/v3+. Usar -mrom=.
+        # Bibliotecas: -I bibliotecas/pic18_xc8/<lib> e os .c dos #include "x.h" usados
+        from core.xc8_sources import pic18_library_dirs, collect_sources
+        _lib_dirs = pic18_library_dirs()
+        _inc_flags = [f"-I{d}" for d in _lib_dirs]
+        _sources = collect_sources(src, _lib_dirs)
+        if len(_sources) > 1:
+            self._bottom.log(
+                "  Bibliotecas: " + ", ".join(s.name for s in _sources[1:]), "muted"
+            )
+        _src_args = [str(s) for s in _sources]
+
+        if self._pic_boot_drive:
+            cmd = [xc8, f"-mcpu={mcu}", "-mcodeoffset=0x2000", *_inc_flags, *_src_args, "-o", str(out_hex)]
+            offset_info = " -mcodeoffset=0x2000"
+        else:
+            # A aplicação também não pode usar BootStart-4..BootStart-1: é o slot
+            # onde a gravação coloca o salto para a aplicação. Com BootStart=0x6300
+            # e -mrom=...,-6300-7fff o XC8 punha o goto de start em 0x62FC e a
+            # gravação o sobrescrevia (aplicação presa em loop em 0x62FC).
+            from core.pic18_hid_flash import safe_rom_exclusion_start
+            _bs = self._pic_hid_bootstart if self._pic_hid_bootstart else 0x6300
+            _bs_aligned = safe_rom_exclusion_start(_bs, 64)
+            _mrom_flag = f"-mrom=default,-{_bs_aligned:04x}-7fff"
+            cmd = [xc8, f"-mcpu={mcu}", _mrom_flag, *_inc_flags, *_src_args, "-o", str(out_hex)]
+            offset_info = f" {_mrom_flag}"
+
+        # Comando completo (todos os argumentos, para diagnóstico)
+        self._bottom.log(
+            f"$ {' '.join(cmd)}",
+            "info"
+        )
+
+        # Otimização #7: intermediários (.p1, .o, .elf, ...) em build/ separado do fonte
+        build_dir = src.parent / "build"
+        build_dir.mkdir(exist_ok=True)
+
+        # Otimização #2: compilação não-bloqueante em QThread (UI nunca trava)
+        self._start_compile(
+            cmd, "XC8", cwd=str(build_dir), output_path=str(out_hex),
+            timeout=120, on_success=self._on_xc8_compile_ok,
+            # "(520) function never called" das bibliotecas: funções não usadas
+            hide_line=lambda l: "(520)" in l and "bibliotecas" in l,
+        )
+
+    def _on_xc8_compile_ok(self, hex_path_str: str):
+        """Chamado quando o XC8 termina com sucesso."""
+        out_hex = Path(hex_path_str)
+        self._bottom.log(f"Compilação OK — {out_hex.name} gerado.", "ok")
+        self._bottom.log(f"  Hex: {out_hex}", "muted")
+        if self._pic_hid_detected:
+            self._bottom.log(
+                "Bootloader HID detectado. Use Ctrl+E para gravar via HID.", "info"
+            )
+        elif self._pic_boot_drive:
+            self._bottom.log(
+                f"Drive bootloader detectado: {self._pic_boot_drive}. "
+                "Use Ctrl+E para gravar.", "info"
+            )
+        else:
+            self._bottom.log(
+                "Para gravar: conecte o PIC em modo bootloader e use Ctrl+E.", "muted"
+            )
+
+    def _fix_ino_sketch_structure(self, src: Path) -> Path | None:
+        """
+        Garante que src.parent.name == src.stem (exigência do arduino-cli).
+        Cria subpasta e move o arquivo se necessário.
+        Retorna o novo caminho do .ino, ou None se o usuário cancelou.
+        """
+        if src.parent.name == src.stem:
+            return src   # estrutura já correta
+
+        msg = QMessageBox(self)
+        msg.setWindowTitle("Estrutura de sketch incorreta")
+        msg.setIcon(QMessageBox.Icon.Question)
+        msg.setText(
+            f"O arduino-cli exige que o sketch esteja numa pasta com o mesmo nome do arquivo.\n\n"
+            f"Arquivo atual:  {src.name}\n"
+            f"Pasta atual:    {src.parent.name}\n\n"
+            f"A IDE pode corrigir automaticamente criando:\n"
+            f"  {src.parent / src.stem / src.name}\n\n"
+            "Deseja corrigir agora?"
+        )
+        msg.setWindowModality(Qt.WindowModality.WindowModal)
+        btn_yes = msg.addButton("Corrigir automaticamente", QMessageBox.ButtonRole.AcceptRole)
+        msg.addButton("Cancelar", QMessageBox.ButtonRole.RejectRole)
+        msg.exec()
+        if msg.clickedButton() is not btn_yes:
+            return None
+
+        new_sketch_dir = src.parent / src.stem
+        new_sketch_dir.mkdir(parents=True, exist_ok=True)
+        new_src = new_sketch_dir / src.name
+
+        self._flush_editor_to_file(self._active)
+        entry = self._files.get(self._active)
+        content = entry.plain_text() if entry else src.read_text(encoding="utf-8", errors="replace")
+        new_src.write_text(content, encoding="utf-8")
+
+        if src.exists() and src.resolve() != new_src.resolve():
+            try:
+                src.unlink()
+            except Exception:
+                pass
+
+        self._project_dir = new_sketch_dir
+        self._settings.setValue("project_dir", str(new_sketch_dir))
+        self._bottom.log(
+            f"Estrutura corrigida: {src.parent.name}/{src.stem}/{src.name}", "ok"
+        )
+        return new_src
+
+    def _verify_ino(self):
+        cli_path = shutil.which("arduino-cli")
+        if cli_path is None:
+            saved = QSettings("WolfPi0IDE", "IDE").value("tools/arduino_cli_path", "")
+            if saved and Path(saved).exists():
+                cli_path = saved
+        if cli_path is None:
+            self._bottom.log(
+                "Arduino CLI não está instalado. "
+                "Abra Ferramentas → Gerenciador de Placas e instale "
+                "\"Arduino CLI\" antes de compilar projetos .ino.",
+                "err",
+            )
+            return
+
+        src = self._full_path(self._active)
+        src = self._fix_ino_sketch_structure(src)
+        if src is None:
+            return   # usuário cancelou a correção de estrutura
+
+        board_id = self._get_project_board_id()   # placa do projeto, não USB conectada
+
+        from core.uploader import ArduinoCliUploader
+        fqbn = ArduinoCliUploader.FQBN_MAP.get(board_id, "arduino:avr:uno")
+
+        self._bottom.log(
+            f"$ arduino-cli compile --fqbn {fqbn} {src.parent.name}", "info"
+        )
+        self._bottom.log(
+            "Compilando... (a primeira compilação de um core pode levar minutos)",
+            "muted",
+        )
+        # Timeout generoso: o primeiro build de ESP32/R4 compila o core inteiro
+        self._start_compile(
+            [cli_path, "compile", "--fqbn", fqbn, str(src.parent)],
+            "arduino-cli", timeout=600,
+            on_success=lambda _p: self._bottom.log("Compilação Arduino OK.", "ok"),
+        )
 
     def _verify_python(self):
         import sys as _sys
-        src = self._project_dir / self._active
+        src = self._full_path(self._active)
         py  = _sys.executable
         self._bottom.log(f"$ py_compile {self._active}", "info")
-        try:
-            result = subprocess.run(
-                [py, "-m", "py_compile", str(src)],
-                capture_output=True, text=True, timeout=15
-            )
-            if result.returncode == 0:
-                self._bottom.log("Sintaxe OK — sem erros.", "ok")
-                if _sys.platform == "win32":
-                    self._bottom.log(f'$ python "{self._active}"', "prompt")
-                else:
-                    self._bottom.log(f"$ sudo python3 {self._active}", "prompt")
-            else:
-                for line in (result.stderr or result.stdout).strip().splitlines():
-                    self._bottom.log(line, "err")
-                    self._bottom.log_error(line)
-        except FileNotFoundError:
-            self._bottom.log("Python nao encontrado.", "err")
-        except subprocess.TimeoutExpired:
-            self._bottom.log("Timeout (>15s).", "err")
-        except Exception as e:
-            self._bottom.log(f"Erro: {e}", "err")
+        self._start_compile(
+            [py, "-m", "py_compile", str(src)], "py_compile", timeout=15,
+            on_success=lambda _p: self._bottom.log("Sintaxe OK — sem erros.", "ok"),
+        )
 
     # ── Execução real do script ───────────────────────────────────────────────
     @pyqtSlot()
     def _cmd_run_script(self):
-        """Executa o script Python ativo com sudo (necessário para GPIO)."""
+        """Executa ou faz upload do arquivo ativo conforme linguagem/placa."""
         if not self._active:
             return
-        if self._runner and self._runner.running:
-            self._bottom.log("Script já em execução. Parando...", "warn")
-            self._runner.stop()
+
+        board_id = self._get_project_board_id()   # placa do projeto, não USB conectada
+
+        # PIC18F4550 — Ctrl+E grava via HID (mikroElektronika) ou MSD (USB-uC)
+        if board_id == "pic18f4550":
+            if self._pic_hid_detected or self._hid_session:
+                self._cmd_pic_hid_upload()
+            elif self._pic_boot_drive:
+                # USB-uC (drive MSD) ainda conectado — usa caminho legado
+                self._cmd_pic_msd_upload()
+            else:
+                # Nenhum bootloader ativo — prepara upload pendente e aguarda
+                self._cmd_pic_hid_upload()
             return
 
-        self._flush_editor_to_file(self._active)
-        self._save_to_disk(self._active)
+        lang = self._lang_for(self._active)
 
-        src = self._project_dir / self._active
-        self._bottom.log(f"$ sudo python3 {self._active}", "prompt")
-        self._bottom._switch(0)
+        # ── Script Python: executa via ScriptRunner ──────────────────────────
+        if lang == "python":
+            if self._runner and self._runner.running:
+                self._bottom.log("Script já em execução. Parando...", "warn")
+                self._runner.stop()
+                return
 
-        self._runner = ScriptRunner(
-            script_path=src,
-            on_output=lambda line, lvl: self._bridge.output_ready.emit(line, lvl),
-            on_finish=lambda rc:        self._bridge.finished.emit(rc),
-            use_sudo=True,
+            # Boards MicroPython: rodar na placa via mpremote, não localmente.
+            # Pico e Pico 2 são sempre MicroPython; ESP32/S3/C3 também quando
+            # o arquivo é .py (em vez de .ino/.c que vai pelo Arduino CLI).
+            _MICROPYTHON_BOARDS = {"rpi_pico", "rpi_pico2", "esp32", "esp32s3", "esp32c3"}
+            if board_id in _MICROPYTHON_BOARDS:
+                self._save_active()
+                port = self._active_board_port or self._settings.value("serial/port", "")
+                if not port:
+                    self._bottom.log(
+                        "Porta serial não configurada. Abra Configurações (Ctrl+,).", "warn"
+                    )
+                    return
+                src = self._full_path(self._active)
+                self._release_serial_port(port)
+                from core.uploader import MpremoteRunner
+                runner = MpremoteRunner(
+                    src, port,
+                    on_output=lambda l, lv: self._bridge.output_ready.emit(l, lv),
+                    on_finish=lambda rc:    self._bridge.finished.emit(rc),
+                )
+                self._bottom.log(
+                    f"Executando {self._active} na "
+                    f"{self._statusbar.current_board['label']} em {port}...",
+                    "info",
+                )
+                self._bottom._switch(0)
+                self._toolbar.set_verify_busy(True)
+                runner.upload()
+                return
+
+            self._save_active()
+
+            import sys as _sys
+            src = self._full_path(self._active)
+            use_sudo = self._settings.value("project/use_sudo", True)
+            if isinstance(use_sudo, str):
+                use_sudo = use_sudo == "true"
+
+            if _sys.platform == "win32":
+                self._bottom.log(f'$ python "{self._active}"', "prompt")
+            elif use_sudo:
+                self._bottom.log(f"$ sudo {_sys.executable} {self._active}", "prompt")
+            else:
+                self._bottom.log(f"$ {_sys.executable} {self._active}", "prompt")
+
+            self._bottom._switch(0)
+            self._runner = ScriptRunner(
+                script_path=src,
+                on_output=lambda line, lvl: self._bridge.output_ready.emit(line, lvl),
+                on_finish=lambda rc:        self._bridge.finished.emit(rc),
+                use_sudo=use_sudo,
+            )
+            self._runner.start()
+            self._toolbar.set_verify_busy(True)
+            return
+
+        # ── Arduino/MicroPython: upload via uploader correto ─────────────────
+        if lang == "c" or self._active.endswith(".ino"):
+            self._save_active()
+
+            # Prioridade 1: porta detectada automaticamente agora
+            # Prioridade 2 (fallback): porta salva manualmente em Settings
+            port = self._active_board_port or self._settings.value("serial/port", "")
+            src  = self._full_path(self._active)
+
+            from core.uploader import get_uploader
+            uploader = get_uploader(
+                board_id, src, port,
+                on_output=lambda l, lv: self._bridge.output_ready.emit(l, lv),
+                on_finish=lambda rc:    self._bridge.finished.emit(rc),
+            )
+            if uploader is None:
+                self._bottom.log(
+                    f"Upload não implementado para {self._statusbar.current_board['label']}. "
+                    "Use Gravar/Executar com a placa correta selecionada.",
+                    "warn",
+                )
+                return
+            if not port:
+                self._bottom.log(
+                    "Porta serial não configurada. Abra Configurações (Ctrl+,).", "warn"
+                )
+                return
+
+            self._release_serial_port(port)
+            self._bottom.log(
+                f"Enviando {self._active} → {self._statusbar.current_board['label']} em {port}...",
+                "info",
+            )
+            self._bottom._switch(0)
+            self._toolbar.set_verify_busy(True)
+            uploader.upload()
+            return
+
+        self._bottom.log(f"Tipo de arquivo não suportado para execução: {self._active}", "warn")
+
+    @pyqtSlot()
+    def _cmd_pic_msd_upload(self):
+        """Grava firmware .hex no PIC18F4550 via drive MSD do bootloader USB-uC."""
+        if not self._active:
+            return
+
+        self._save_active()
+
+        # Determina o .hex: arquivo ativo ou gerado pela última compilação XC8
+        if self._active.lower().endswith(".hex"):
+            hex_path = self._full_path(self._active)
+        else:
+            src = self._full_path(self._active)
+            hex_path = self._xc8_hex_path(src)   # mesmo cálculo usado em _verify_xc8
+            if not hex_path.exists():
+                self._bottom.log(
+                    f"Arquivo .hex não encontrado ({hex_path.name}).\n"
+                    "  Compile primeiro com Ctrl+R para gerar o .hex.\n"
+                    "  Ou abra o .hex gerado pelo MPLAB X e use "
+                    "Ferramentas → Gravar HEX no PIC18F4550.",
+                    "warn"
+                )
+                return
+
+        drive = self._pic_boot_drive
+        if not drive:
+            self._bottom.log(
+                "Drive USB-uC não detectado.\n"
+                "  Certifique-se de que o PIC está com o bootloader USB-uC gravado\n"
+                "  e conectado em modo bootloader (botão de boot ao ligar o USB).",
+                "warn"
+            )
+            return
+
+        from core.uploader import PicMsdUploader
+        uploader = PicMsdUploader(
+            hex_path, drive,
+            on_output=lambda l, lv: self._bridge.output_ready.emit(l, lv),
+            on_finish=lambda rc: self._bridge.finished.emit(rc),
         )
-        self._runner.start()
         self._toolbar.set_verify_busy(True)
+        self._bottom.log(
+            f"Gravando {hex_path.name} → {drive} (USB-uC bootloader)...", "info"
+        )
+        self._bottom._switch(0)
+        uploader.upload()
+
+    @pyqtSlot()
+    def _cmd_pic_hid_upload(self):
+        """Grava .hex no PIC18F4550 via bootloader HID mikroElektronika."""
+        if not self._active:
+            return
+
+        self._save_active()
+
+        if self._active.lower().endswith(".hex"):
+            hex_path = self._full_path(self._active)
+        else:
+            src = self._full_path(self._active)
+            hex_path = self._xc8_hex_path(src)
+            if not hex_path.exists():
+                self._bottom.log(
+                    f"Arquivo .hex não encontrado ({hex_path.name}).\n"
+                    "  Compile primeiro com Ctrl+R para gerar o .hex.",
+                    "warn"
+                )
+                return
+
+        self._do_pic_hid_upload(hex_path)
+
+    def _start_pic_hid_active_scan(self):
+        """Inicia varredura ativa (15 tentativas × 500ms) em background thread."""
+        scanner = PicHidActiveScanner(max_attempts=15, interval_ms=500, parent=self)
+        scanner.progress.connect(
+            lambda i, n: self._bottom.log(
+                f"  Aguardando PIC em modo bootloader... ({i}/{n})", "muted"
+            )
+        )
+        scanner.found_ids.connect(
+            lambda vid, pid: self._on_pic_hid_scan_found_ids(vid, pid, scanner)
+        )
+        scanner.timed_out.connect(lambda: self._on_pic_hid_scan_timeout(scanner))
+        scanner.start()
+
+    def _on_pic_hid_scan_found_ids(self, vid: int, pid: int, scanner):
+        """Scanner ativo encontrou o device — conecta (o upload pendente segue ao conectar)."""
+        scanner.deleteLater()
+        if self._hid_session_active() or self._pending_hid_upload is None:
+            return  # detector passivo adiantou-se
+        self._create_hid_session(vid, pid)
+
+    def _on_pic_hid_scan_timeout(self, scanner):
+        """Chamado quando o scanner ativo esgota as tentativas sem detectar."""
+        scanner.deleteLater()
+        if self._pending_hid_upload is None or self._hid_session_active():
+            return  # a conexão já aconteceu pelo detector passivo
+        self._pending_hid_upload = None
+        self._bottom.log(
+            "PIC18F4550 não detectado após 7.5s de tentativas.\n"
+            "  1. Resete o PIC (ou reconecte o USB) para entrar no bootloader\n"
+            "  2. A IDE conecta sozinha e mostra 'Conectado' na barra de status\n"
+            "  3. Aperte Ctrl+E\n"
+            "  (Se o PIC nunca aparece, o bootloader precisa ser regravado via ICSP)",
+            "warn"
+        )
+
+    @staticmethod
+    def _mikrobootloader_running() -> bool:
+        """True se o mikroBootloader.exe está aberto (Windows)."""
+        if sys.platform != "win32":
+            return False
+        try:
+            out = subprocess.run(
+                ["tasklist", "/FO", "CSV", "/NH"], capture_output=True, text=True,
+                timeout=5, creationflags=subprocess.CREATE_NO_WINDOW,
+            ).stdout.lower()
+        except Exception:
+            return False
+        return "mikrobootloader" in out
+
+    def _do_pic_hid_upload(self, hex_path: Path):
+        """Grava pela sessão segurada; sem sessão, aguarda o PIC entrar no bootloader."""
+        self._bottom._switch(0)
+        self._hid_auto_hold = True
+        if self._hid_session_active():
+            if self._hid_session.busy:
+                self._bottom.log("Já existe uma gravação HID em andamento.", "warn")
+            elif not self._hid_session.held:
+                self._pending_hid_upload = hex_path   # conectando — segue ao conectar
+            else:
+                self._send_hid_upload(hex_path)
+            return
+        if self._pending_hid_upload is not None:
+            self._bottom.log("Aguardando o PIC para uma gravação já pedida.", "warn")
+            return
+        if self._mikrobootloader_running():
+            self._bottom.log(
+                "mikroBootloader.exe está aberto — feche-o antes de gravar pela IDE.\n"
+                "  Dois programas falando com o bootloader ao mesmo tempo misturam\n"
+                "  pacotes e gravam dados errados na flash.",
+                "err",
+            )
+            return
+
+        self._pending_hid_upload = hex_path
+        vid, pid = self._pic_hid_detector.detected_ids
+        if vid:
+            self._create_hid_session(vid, pid)
+            return
+        from core.board_detector import MIKROE_HID_IDS as _HIDS
+        _ids_str = ", ".join(f"0x{v:04X}:0x{p:04X}" for v, p in _HIDS)
+        self._bottom.log(
+            "Aguardando PIC em modo bootloader... (resete o PIC agora)\n"
+            f"  IDs testados: {_ids_str}",
+            "info",
+        )
+        self._start_pic_hid_active_scan()
+
+    @pyqtSlot(int, int)
+    def _on_hid_upload_progress(self, done: int, total: int):
+        # StatusBar é um QWidget próprio (sem showMessage). A chamada antiga a
+        # showMessage levantava AttributeError aqui, e o PyQt6 derrubava a IDE
+        # no instante em que a gravação começava — com a flash já apagada.
+        if total > 0:
+            pct = int(done * 100 / total)
+            self._statusbar.set_save_status(f"Gravando HID {pct}% ({done}/{total})")
+
+    @pyqtSlot(int)
+    def _on_hid_boot_start(self, boot_start: int):
+        """Armazena o BOOTSTART lido do dispositivo para uso na próxima compilação."""
+        if boot_start > 0:
+            self._pic_hid_bootstart = boot_start
+            self._settings.setValue("pic/hid_bootstart", boot_start)
+            self._bottom.log(
+                f"  BOOTSTART real: 0x{boot_start:04X} — será usado na próxima compilação (Ctrl+R).",
+                "muted"
+            )
+
+    @pyqtSlot(int)
+    def _on_hid_upload_finished(self, rc: int):
+        self._toolbar.set_verify_busy(False)
+        self._statusbar.set_save_status("Gravado" if rc == 0 else "Falha na gravação")
+        if rc != 0:
+            self._bottom.log("Gravação HID falhou.", "err")
+
+    @pyqtSlot()
+    def _cmd_pic_hid_reboot(self):
+        """Libera o PIC do bootloader (REBOOT) para executar o programa gravado."""
+        if not self._hid_session_active():
+            self._bottom.log("PIC18F4550 não está conectado no bootloader.", "muted")
+        elif self._hid_session.busy:
+            self._bottom.log("Gravação em andamento — o PIC reinicia ao terminar.", "warn")
+        else:
+            self._hid_session.request_reboot()
 
     @pyqtSlot(str, str)
     def _on_runner_output(self, line: str, level: str):
@@ -1137,53 +2316,51 @@ class MainWindow(QMainWindow):
     # ── Upload ────────────────────────────────────────────────────────────────
     @pyqtSlot()
     def _cmd_upload(self):
-        self._bottom.log("Upload: use o botão de execução (Ctrl+E) para o script ativo.", "muted")
-        self._bottom.log("(Para upload remoto via SSH, configure em Configurações)", "muted")
+        self._bottom.log("Upload: use o botão Gravar/Executar (Ctrl+E) para o script ativo.", "muted")
 
     # ── Utilitários GPIO ──────────────────────────────────────────────────────
     def _run_pip(self, package: str):
-        """Instala pacote Python via pip e exibe resultado no terminal."""
+        """Instala pacote na venv de ferramentas da IDE."""
+        from core.tools_paths import ensure_venv, VENV_PIP
         self._bottom.log(f"$ pip install {package}", "info")
-        try:
-            result = subprocess.run(
-                ["pip", "install"] + package.split(),
-                capture_output=True, text=True, timeout=120
-            )
-            if result.returncode == 0:
-                self._bottom.log(f"{package} instalado com sucesso.", "ok")
-            else:
-                msg = result.stderr.strip() or result.stdout.strip()
-                self._bottom.log(msg[:300], "err")
-        except Exception as e:
-            self._bottom.log(f"Erro: {e}", "err")
-
-    def _cmd_gpio_readall(self):
-        """Executa gpio readall e exibe resultado no terminal."""
-        self._bottom.log("$ gpio readall", "prompt")
-        try:
-            r = subprocess.run(
-                ["gpio", "readall"],
-                capture_output=True, text=True, timeout=5
-            )
-            if r.returncode == 0:
-                for line in r.stdout.splitlines():
-                    self._bottom.log(line, "muted")
-            else:
-                self._bottom.log(
-                    "gpio readall falhou — comando disponível apenas em SBCs com wiringOP.", "warn"
-                )
-        except FileNotFoundError:
+        if not ensure_venv():
             self._bottom.log(
-                "Comando 'gpio' não encontrado. Disponível apenas em SBCs com wiringOP.", "warn"
+                "Erro: nao foi possivel criar o ambiente de ferramentas da IDE.", "err"
+            )
+            return
+        # pip pode levar minutos — roda em thread para não congelar a janela
+        from core.xc8_compiler import CompilerThread
+        thread = CompilerThread(
+            [str(VENV_PIP), "install"] + package.split(), None,
+            output_path=package, tool="pip", timeout=300, parent=self,
+        )
+        thread.log_line.connect(self._on_runner_output)
+        thread.finished_compile.connect(self._on_pip_finished)
+        thread.finished.connect(thread.deleteLater)
+        thread.start()
+
+    @pyqtSlot(int, str)
+    def _on_pip_finished(self, rc: int, package: str):
+        if rc == 0:
+            self._bottom.log(f"{package} instalado com sucesso.", "ok")
+        else:
+            self._bottom.log("Instalação via pip falhou.", "err")
+
+    def _release_serial_port(self, port: str):
+        """Fecha o monitor serial se ele estiver usando a porta do upload."""
+        if port and self._bottom.serial_connected_port() == port:
+            self._bottom.stop_serial()
+            self._bottom.log(
+                f"Monitor serial desconectado para liberar {port} para o upload.",
+                "muted",
             )
 
     # ── PIC18F4550 ────────────────────────────────────────────────────────────
     @pyqtSlot()
     def _cmd_pic_upload_hex(self):
-        """Seleciona .hex compilado e grava no PIC18F4550 via bootloader USB CDC."""
-        # Se o arquivo ativo for .hex, usa-o diretamente
+        """Seleciona .hex e grava no PIC18F4550 (HID preferido, MSD USB-uC como fallback)."""
         if self._active and self._active.lower().endswith(".hex"):
-            hex_path = self._project_dir / self._active
+            hex_path = self._full_path(self._active)
         else:
             path, _ = QFileDialog.getOpenFileName(
                 self,
@@ -1195,18 +2372,34 @@ class MainWindow(QMainWindow):
                 return
             hex_path = Path(path)
 
-        port = self._settings.value("serial/port", "")
-        self._bottom.log(f"Gravando {hex_path.name} no PIC18F4550...", "info")
         self._toolbar.set_verify_busy(True)
 
-        from core.uploader import get_uploader
-        uploader = get_uploader(
-            "pic18f4550",
-            hex_path,
-            port,
-            on_output=lambda l, lv: self._bridge.output_ready.emit(l, lv),
-            on_finish=lambda rc:    self._bridge.finished.emit(rc),
-        )
+        if not self._pic_boot_drive:
+            # Bootloader HID mikroElektronika (padrão) — conecta ou aguarda reset
+            self._toolbar.set_verify_busy(False)  # a sessão seta ao iniciar
+            self._do_pic_hid_upload(hex_path)
+            return
+        elif self._pic_boot_drive:
+            # Bootloader USB-uC — drive MSD
+            from core.uploader import PicMsdUploader
+            uploader = PicMsdUploader(
+                hex_path, self._pic_boot_drive,
+                on_output=lambda l, lv: self._bridge.output_ready.emit(l, lv),
+                on_finish=lambda rc: self._bridge.finished.emit(rc),
+            )
+            self._bottom.log(
+                f"Gravando {hex_path.name} → {self._pic_boot_drive} (USB-uC)...", "info"
+            )
+        else:
+            self._toolbar.set_verify_busy(False)
+            self._bottom.log(
+                "Nenhum bootloader PIC18F4550 detectado.\n"
+                "  Conecte o PIC com o botão de boot pressionado ao ligar o USB.\n"
+                "  (Bootloader HID mikroElektronika: VID=0x1234, PID=0x0001)",
+                "warn"
+            )
+            return
+
         uploader.upload()
 
     @pyqtSlot()
@@ -1258,12 +2451,121 @@ class MainWindow(QMainWindow):
         )
         dlg.exec()
 
-    # ── Library Manager (Tarefa 3) ────────────────────────────────────────────
+    # ── Bibliotecas por plataforma ────────────────────────────────────────────
+    def _plataforma_atual(self):
+        from core.libraries import plataforma_para
+        board = self._statusbar.current_board
+        return plataforma_para(board.get("id", ""), self._statusbar.current_language)
+
     @pyqtSlot()
-    def _cmd_library_manager(self):
+    def _cmd_library_manager(self, aba: int = 0):
         from ui.library_manager import LibraryManagerDialog
-        dlg = LibraryManagerDialog(self)
+        plataforma = self._plataforma_atual()
+        porta = self._active_board_port or self._settings.value("serial/port", "")
+        dlg = LibraryManagerDialog(
+            plataforma, porta=porta, liberar_porta=self._release_serial_port,
+            aba_inicial=aba, parent=self,
+        )
+        dlg.adicionar_ao_codigo.connect(self._inserir_biblioteca)
         dlg.exec()
+        if plataforma is not None and dlg._instaladas:
+            self._libs_cache[plataforma.id] = list(dlg._instaladas)
+
+    def _bibliotecas_instaladas(self, plataforma) -> list:
+        """Instaladas da plataforma. PIC/Arduino leem na hora; MicroPython usa o cache
+        (ler a placa é lento e ocupa a porta serial)."""
+        from core.libraries import backend_para, ErroBiblioteca
+        if plataforma.id in ("pic18_xc8", "arduino"):
+            try:
+                libs = backend_para(plataforma).listar(lambda _m: None)
+                self._libs_cache[plataforma.id] = libs
+                return libs
+            except (ErroBiblioteca, OSError, ValueError, subprocess.SubprocessError):
+                pass
+        return self._libs_cache.get(plataforma.id, [])
+
+    def _popular_menu_adicionar_biblioteca(self):
+        menu = self._menubar._menus["add_lib"]
+        menu.clear()
+        plataforma = self._plataforma_atual()
+        if plataforma is None:
+            menu.addAction("Sem bibliotecas para a placa/linguagem atual").setEnabled(False)
+        else:
+            menu.addAction(plataforma.titulo).setEnabled(False)
+            menu.addSeparator()
+            libs = [b for b in self._bibliotecas_instaladas(plataforma) if b.incluir]
+            for b in libs:
+                versao = f"  ({b.instalada})" if b.instalada not in ("", "—", "instalada") else ""
+                acao = menu.addAction(f"{b.nome}{versao}")
+                acao.setToolTip(b.incluir)
+                acao.triggered.connect(lambda _c=False, linha=b.incluir: self._inserir_biblioteca(linha))
+            if not libs:
+                texto = ("Abra o Gerenciador com a placa conectada para listar"
+                         if plataforma.id == "micropython" else "Nenhuma biblioteca instalada")
+                menu.addAction(texto).setEnabled(False)
+        menu.addSeparator()
+        menu.addAction("Gerenciar bibliotecas...").triggered.connect(
+            lambda: self._cmd_library_manager(0))
+        menu.addAction("Instalar manualmente (.zip / pasta)...").triggered.connect(
+            lambda: self._cmd_library_manager(2))
+
+    @pyqtSlot(str)
+    def _inserir_biblioteca(self, linha: str):
+        """Adiciona o #include / import no topo do arquivo ativo (com Ctrl+Z)."""
+        from PyQt6.QtGui import QTextCursor
+        linha = linha.strip()
+        if not linha:
+            return
+        if not self._active or self._editor.isReadOnly():
+            self._bottom.log("Abra um arquivo de código para adicionar a biblioteca.", "warn")
+            return
+        python = linha.startswith(("import ", "from "))
+        lang = self._lang_for(self._active)
+        if python != (lang == "python"):
+            self._bottom.log(
+                f"'{linha}' não combina com {self._active} — abra um arquivo "
+                f"{'Python' if python else 'C/Arduino'}.", "warn")
+            return
+        linhas = self._editor.toPlainText().split("\n")
+        if any(l.strip() == linha for l in linhas):
+            self._bottom.log(f"Já incluída: {linha}", "muted")
+            return
+
+        # Depois do último #include/import; sem nenhum, depois do comentário inicial
+        prefixos = ("import ", "from ") if python else ("#include",)
+        indice = 0
+        for i, l in enumerate(linhas):
+            if l.strip().startswith(prefixos):
+                indice = i + 1
+        if indice == 0:
+            em_bloco = False
+            for i, l in enumerate(linhas):
+                t = l.strip()
+                if em_bloco:
+                    em_bloco = "*/" not in t
+                    indice = i + 1
+                elif not python and t.startswith("/*"):
+                    em_bloco = "*/" not in t[2:]
+                    indice = i + 1
+                elif not t or t.startswith("#" if python else "//"):
+                    indice = i + 1
+                else:
+                    break
+            while indice > 0 and not linhas[indice - 1].strip():
+                indice -= 1          # não cola depois das linhas em branco
+            texto = ("\n" if indice > 0 else "") + linha + "\n"
+        else:
+            texto = linha + "\n"
+
+        doc = self._editor.document()
+        cur = QTextCursor(doc)
+        if indice >= doc.blockCount():
+            cur.movePosition(QTextCursor.MoveOperation.End)
+            texto = "\n" + texto.rstrip("\n")
+        else:
+            cur.setPosition(doc.findBlockByNumber(indice).position())
+        cur.insertText(texto)
+        self._bottom.log(f"Biblioteca adicionada: {linha}", "ok")
 
     # ── Busca Ctrl+F (Tarefa 8) ───────────────────────────────────────────────
     @pyqtSlot()
@@ -1319,8 +2621,18 @@ class MainWindow(QMainWindow):
         formatted, err = format_with_black(code)
         if err:
             self._bottom.log(f"Erro ao formatar: {err}", "err")
+        elif formatted == code:
+            self._bottom.log("Código já está formatado.", "muted")
         else:
-            self._editor.setPlainText(formatted)
+            # Substitui via cursor (e não setPlainText) para manter Ctrl+Z
+            # e marcar o arquivo como modificado
+            from PyQt6.QtGui import QTextCursor
+            pos = self._editor.textCursor().position()
+            cur = self._editor.textCursor()
+            cur.select(QTextCursor.SelectionType.Document)
+            cur.insertText(formatted)
+            cur.setPosition(min(pos, len(formatted)))
+            self._editor.setTextCursor(cur)
             self._bottom.log("Código formatado com sucesso.", "ok")
 
     # ── Debugger pdb (Tarefa 5) ───────────────────────────────────────────────
@@ -1329,9 +2641,8 @@ class MainWindow(QMainWindow):
         if not self._active or not self._active.endswith(".py"):
             self._bottom.log("Depuração disponível apenas para arquivos .py.", "muted")
             return
-        self._flush_editor_to_file(self._active)
-        self._save_to_disk(self._active)
-        src = str(self._project_dir / self._active)
+        self._save_active()
+        src = str(self._full_path(self._active))
         self._bottom._debugger.start_debug(src)
         self._bottom.open_extra("Debugger")
 
@@ -1352,10 +2663,24 @@ class MainWindow(QMainWindow):
             entry = FileEntry(name)
             entry.set_plain(content)
             self._files[name] = entry
+        self._file_paths[name] = p   # rastreia caminho absoluto (atualiza se reaberto)
         if name not in self._open_tabs:
             self._open_tabs.append(name)
             self._tabbar.add_tab(name)
         self._push_recent(str(p))
+
+        # Otimização #6: lê alphaide.json do projeto para aplicar placa e atualizar project_dir
+        _meta_path = p.parent / "alphaide.json"
+        if _meta_path.exists():
+            try:
+                _meta = json.loads(_meta_path.read_text(encoding="utf-8"))
+                _board_id = _meta.get("placa", "")
+                if _board_id:
+                    self._project_dir = p.parent
+                    self._statusbar.set_board(_board_id)
+            except Exception:
+                pass
+
         self._open_file(name)
 
     # ── Settings Dialog (Tarefa 10) ───────────────────────────────────────────
@@ -1365,17 +2690,41 @@ class MainWindow(QMainWindow):
         dlg = SettingsDialog(self)
         if dlg.exec():
             self._bottom.log("Configurações atualizadas.", "ok")
+            from core.paths import projects_root
             new_dir = self._settings.value(
-                "project_dir", str(Path.home() / "programas")
+                "project_dir", str(projects_root())
             )
             self._project_dir = Path(new_dir)
             self._project_dir.mkdir(parents=True, exist_ok=True)
+            self._sidebar._sketchbook.set_project_dir(self._project_dir)
+            self._sidebar._sketchbook.refresh()
+
+    def _cmd_git_versions(self):
+        from core.paths import IDE_ROOT
+        from ui.git_dialog import GitDialog
+        dialog = GitDialog(IDE_ROOT, self)
+        dialog.exec()
+        dialog.hide()
+        dialog.deleteLater()
+
+    def _toggle_ai_chat(self):
+        visible = self._ai_panel.isHidden()
+        self._ai_panel.setVisible(visible)
+        self._toolbar._btn_ai.setChecked(visible)
+        if visible:
+            width = self._main_splitter.width()
+            sidebar_width = self._sidebar.width()
+            self._main_splitter.setSizes([sidebar_width, max(260, width - sidebar_width - 380), 380])
+            self._ai.check_connection()
+            self._ai_panel._input.setFocus()
+        else:
+            self._editor.setFocus()
 
     # ── Fechar janela ─────────────────────────────────────────────────────────
     def closeEvent(self, event):
         # Salva sessão
         if self._active:
-            path = self._project_dir / self._active
+            path = self._full_path(self._active)
             if path.exists():
                 self._settings.setValue("session/last_file", str(path))
 
@@ -1398,4 +2747,20 @@ class MainWindow(QMainWindow):
                 return
             if ans == QMessageBox.StandardButton.Save:
                 self._cmd_save_all()
+
+        # Fechar durante ERASE/WRITE deixaria a flash pela metade
+        if self._hid_session_active() and self._hid_session.busy:
+            msg = QMessageBox(self)
+            msg.setWindowTitle("Gravação em andamento")
+            msg.setText("O PIC está sendo gravado. Aguarde terminar antes de fechar a IDE.")
+            msg.setWindowModality(Qt.WindowModality.WindowModal)
+            msg.exec()
+            event.ignore()
+            return
+        # Libera o PIC do bootloader antes de sair
+        if self._hid_session_active():
+            self._hid_session.request_reboot()
+            self._hid_session.wait(3000)
+
+        self._ai.shutdown()
         event.accept()

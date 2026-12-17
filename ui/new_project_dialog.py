@@ -40,7 +40,7 @@ BOARD_DESC: dict[str, str] = {
 class NewProjectDialog(QDialog):
     def __init__(self, parent=None, default_board_id: str = "esp32"):
         super().__init__(parent)
-        self.setWindowTitle("Novo Projeto — GPIO IDE")
+        self.setWindowTitle("Novo Projeto — Alpha IDE")
         self.setFixedWidth(520)
         self.setWindowModality(Qt.WindowModality.WindowModal)
         self.setWindowFlags(
@@ -190,7 +190,7 @@ class NewProjectDialog(QDialog):
         self._btn_ok.setStyleSheet(
             f"QPushButton{{background:{ACCENT};border:none;color:#fff;"
             f"border-radius:4px;padding:0 20px;font-size:12px;font-weight:bold;}}"
-            f"QPushButton:hover{{background:#ff8c1a;}}"
+            f"QPushButton:hover{{background:#8a1a1a;}}"
             f"QPushButton:disabled{{background:#333;color:#555;}}")
         self._btn_ok.clicked.connect(self._accept)
 
@@ -286,9 +286,10 @@ class NewProjectDialog(QDialog):
             self._filename_input.setText(f"{base}{ext}")
             self._filename_input.selectAll()
 
+        from core.paths import projects_root
         ext_label = ".py (Python)" if ext == ".py" else ".c (C)"
         self._filename_hint.setText(
-            f"Extensao: {ext_label}  ·  Salvo em: ~/programas/")
+            f"Extensao: {ext_label}  ·  Salvo em: projetos/<nome>/")
         self._validate()
 
     def _validate(self):

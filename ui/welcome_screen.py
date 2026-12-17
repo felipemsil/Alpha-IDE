@@ -37,12 +37,12 @@ class WelcomeScreen(QWidget):
         cl.setContentsMargins(0, 0, 0, 0)
 
         # Título
-        title = QLabel("GPIO IDE")
+        title = QLabel("Alpha IDE")
         title.setAlignment(Qt.AlignmentFlag.AlignCenter)
         title.setStyleSheet(
             f"color: {ACCENT}; font-size: 34px; font-weight: bold; padding-bottom: 6px;"
         )
-        subtitle = QLabel("Orange Pi  ·  ESP32  ·  Pico  ·  Arduino  ·  PIC18")
+        subtitle = QLabel("ESP32  ·  Pico  ·  Arduino  ·  PIC18")
         subtitle.setAlignment(Qt.AlignmentFlag.AlignCenter)
         subtitle.setStyleSheet(
             "color: #3a3a3a; font-size: 12px; padding-bottom: 44px;"
@@ -59,8 +59,8 @@ class WelcomeScreen(QWidget):
             f"  background: {ACCENT}; color: #fff; border: none;"
             f"  border-radius: 6px; font-size: 14px; font-weight: bold;"
             f"}}"
-            f"QPushButton:hover {{ background: #ff8c1a; }}"
-            f"QPushButton:pressed {{ background: #c05808; }}"
+            f"QPushButton:hover {{ background: #8a1a1a; }}"
+            f"QPushButton:pressed {{ background: #4a0d0d; }}"
         )
         btn_new.clicked.connect(self.new_project)
 

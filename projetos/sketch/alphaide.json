@@ -1,0 +1,6 @@
+{
+  "nome": "sketch",
+  "linguagem": "ino",
+  "placa": "esp32",
+  "bootloader": ""
+}

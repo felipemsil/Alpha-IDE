@@ -52,9 +52,9 @@ class TerminalOutput(QTextEdit):
         self.setFont(font)
         self.setLineWrapMode(QTextEdit.LineWrapMode.NoWrap)
 
-        self.log("GPIO IDE — pronto", "muted")
+        self.log("Alpha IDE — pronto", "muted")
         self.log("Ctrl+N: Novo projeto  |  Ctrl+E: Executar  |  Ctrl+R: Verificar", "info")
-        self.log("Templates: menu GPIO  |  Gerenciadores: menu Ferramentas", "muted")
+        self.log("Templates: menu Debug  |  Gerenciadores: menu Ferramentas  |  Versões: menu Git", "muted")
 
     def log(self, message: str, level: str = "muted"):
         color = LEVEL_COLORS.get(level, TERM_MUTED)
@@ -65,6 +65,12 @@ class TerminalOutput(QTextEdit):
         cursor.insertText(message + "\n", fmt)
         self.setTextCursor(cursor)
         self.ensureCursorVisible()
+        doc = self.document()
+        if doc.blockCount() > 2000:
+            trim = QTextCursor(doc.begin())
+            trim.select(QTextCursor.SelectionType.BlockUnderCursor)
+            trim.removeSelectedText()
+            trim.deleteChar()
 
     def clear_output(self):
         self.clear()
@@ -195,7 +201,9 @@ class BottomPanel(QWidget):
         # Painéis fixos
         self._terminal = TerminalOutput()
         self._errors   = TerminalOutput()
-        self._serial   = TerminalOutput()
+
+        from ui.serial_monitor_widget import SerialMonitorWidget
+        self._serial = SerialMonitorWidget()
 
         for idx, (label, panel) in enumerate([
             ("Terminal",     self._terminal),
@@ -225,6 +233,8 @@ class BottomPanel(QWidget):
         from ui.serial_plotter import SerialPlotter
         self._plotter = SerialPlotter()
         self._add_panel_tab("Plotter", self._plotter)
+        # Linhas do monitor serial alimentam o plotter em tempo real
+        self._serial.line_received.connect(self._plotter.add_data_line)
 
         # Debugger pdb
         from ui.debugger_panel import DebuggerPanel
@@ -276,7 +286,7 @@ class BottomPanel(QWidget):
             else "border-bottom: 1.5px solid transparent;"
         )
         btn.setStyleSheet(
-            f"QPushButton {{ background: transparent; border: none; {border}"
+            f"QPushButton {{ background: transparent; border: none; border-radius: 0; {border}"
             f" color: {color}; font-size: 11px; padding: 0 13px; height: 24px; }}"
             f"QPushButton:hover {{ color: #bbb; }}"
         )
@@ -297,9 +307,21 @@ class BottomPanel(QWidget):
         self._switch(1)
 
     def log_serial(self, message: str):
-        self._serial.log(message, "info")
+        self._serial.append_line(message)
         plotter_idx = self._extra_tab_names.get("Plotter")
         if plotter_idx is not None:
             plotter = self._panels[plotter_idx]
             if hasattr(plotter, "add_data_line"):
                 plotter.add_data_line(message)
+
+    def set_serial_port(self, port: str, baud: int = None):
+        """Notifica o monitor serial sobre a porta da placa detectada."""
+        self._serial.set_port(port, baud)
+
+    def stop_serial(self):
+        """Para o monitor serial (ex: placa desconectada)."""
+        self._serial.stop_monitor()
+
+    def serial_connected_port(self) -> str:
+        """Porta aberta pelo monitor serial, ou '' se desconectado."""
+        return self._serial.connected_port()

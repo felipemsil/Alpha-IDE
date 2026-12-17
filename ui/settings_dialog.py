@@ -1,9 +1,8 @@
 """
-ui/settings_dialog.py — Diálogo de configurações com 4 abas.
+ui/settings_dialog.py — Diálogo de configurações com 3 abas.
 Lê e escreve em QSettings("OrangePiGPIO", "IDE").
 """
 
-import subprocess
 from pathlib import Path
 
 from PyQt6.QtWidgets import (
@@ -16,13 +15,13 @@ from PyQt6.QtCore import Qt, QSettings
 
 class SettingsDialog(QDialog):
     """
-    Diálogo de configurações com 4 abas: Conexão SSH, Serial, Editor, Projeto.
+    Diálogo de configurações com 3 abas: Serial, Editor, Projeto.
     Visual: dark, fundo #1e1e1e, aba ativa com borda laranja.
     """
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        self.setWindowTitle("Configurações — GPIO IDE")
+        self.setWindowTitle("Configurações — Alpha IDE")
         self.setFixedSize(520, 400)
         self.setWindowModality(Qt.WindowModality.WindowModal)
         self.setWindowFlags(
@@ -37,7 +36,7 @@ class SettingsDialog(QDialog):
                 border-radius: 4px; padding: 4px 8px; font-size: 12px;
             }
             QLineEdit:focus, QSpinBox:focus, QComboBox:focus {
-                border-color: #e8720c;
+                border-color: #6B1414;
             }
             QGroupBox {
                 color: #888; font-size: 11px; border: 1px solid #2a2a2a;
@@ -74,11 +73,10 @@ class SettingsDialog(QDialog):
                 border-top: 2px solid transparent; font-size: 12px;
             }
             QTabBar::tab:selected {
-                color: #ddd; border-top: 2px solid #e8720c; background: #1e1e1e;
+                color: #ddd; border-top: 2px solid #6B1414; background: #1e1e1e;
             }
             QTabBar::tab:hover { color: #aaa; }
         """)
-        self._tabs.addTab(self._tab_connection(), "Conexão SSH")
         self._tabs.addTab(self._tab_serial(),     "Serial")
         self._tabs.addTab(self._tab_editor(),     "Editor")
         self._tabs.addTab(self._tab_project(),    "Projeto")
@@ -121,63 +119,6 @@ class SettingsDialog(QDialog):
         fl.addWidget(btn_apply)
         fl.addWidget(btn_ok)
         root.addWidget(foot)
-
-    # ── Aba Conexão SSH ───────────────────────────────────────────────────────
-    def _tab_connection(self) -> QWidget:
-        outer = QWidget()
-        root = QVBoxLayout(outer)
-        root.setContentsMargins(0, 0, 0, 0)
-        root.setSpacing(0)
-
-        form_w = QWidget()
-        lay = QFormLayout(form_w)
-        lay.setContentsMargins(16, 16, 16, 8)
-        lay.setSpacing(12)
-        lay.setLabelAlignment(Qt.AlignmentFlag.AlignRight)
-
-        self._ssh_host = QLineEdit()
-        self._ssh_host.setPlaceholderText("192.168.1.42")
-        self._ssh_user = QLineEdit()
-        self._ssh_user.setPlaceholderText("orangepi")
-        self._ssh_port = QSpinBox()
-        self._ssh_port.setRange(1, 65535)
-        self._ssh_port.setValue(22)
-        self._ssh_dir = QLineEdit()
-        self._ssh_dir.setPlaceholderText("/home/orangepi/")
-
-        btn_test = QPushButton("Testar conexão SSH")
-        btn_test.setStyleSheet(
-            "QPushButton{background:#1a2a3a;color:#5aaaee;"
-            "border:1px solid #2a4a6a;border-radius:4px;"
-            "padding:4px 12px;font-size:11px;}"
-            "QPushButton:hover{background:#1e3a4a;}"
-        )
-        btn_test.clicked.connect(self._test_ssh)
-
-        self._ssh_test_result = QLabel("")
-        self._ssh_test_result.setStyleSheet("font-size:11px;")
-
-        lay.addRow("Host:",        self._ssh_host)
-        lay.addRow("Usuário:",     self._ssh_user)
-        lay.addRow("Porta:",       self._ssh_port)
-        lay.addRow("Dir. remoto:", self._ssh_dir)
-        lay.addRow("",             btn_test)
-        lay.addRow("",             self._ssh_test_result)
-
-        grp = QGroupBox("Dica")
-        grp_lay = QVBoxLayout(grp)
-        tip = QLabel(
-            "Configure a autenticação por chave SSH:\n"
-            "  ssh-keygen -t ed25519\n"
-            "  ssh-copy-id orangepi@<host>"
-        )
-        tip.setStyleSheet("color:#555; font-size:10px; font-family: monospace;")
-        grp_lay.addWidget(tip)
-
-        root.addWidget(form_w)
-        root.addWidget(grp)
-        root.addStretch(1)
-        return outer
 
     # ── Aba Serial ────────────────────────────────────────────────────────────
     def _tab_serial(self) -> QWidget:
@@ -229,11 +170,6 @@ class SettingsDialog(QDialog):
         self._ed_tabsize.setRange(2, 8)
         self._ed_tabsize.setValue(4)
 
-        self._ed_autosave = QSpinBox()
-        self._ed_autosave.setRange(1, 60)
-        self._ed_autosave.setValue(10)
-        self._ed_autosave.setSuffix(" min")
-
         self._ed_autowrap = QCheckBox("Quebra de linha automática")
         self._ed_autowrap.setStyleSheet("color:#aaa;")
 
@@ -247,7 +183,6 @@ class SettingsDialog(QDialog):
 
         lay.addRow("Tamanho da fonte:", self._ed_fontsize)
         lay.addRow("Tamanho do Tab:",   self._ed_tabsize)
-        lay.addRow("Autosave a cada:",  self._ed_autosave)
         lay.addRow("",                  self._ed_autowrap)
         lay.addRow("",                  self._ed_linenum)
         lay.addRow("",                  self._ed_autopair)
@@ -294,11 +229,6 @@ class SettingsDialog(QDialog):
     # ── Carregar / Salvar ─────────────────────────────────────────────────────
     def _load(self):
         s = self._s
-        self._ssh_host.setText(s.value("ssh/host", "192.168.1.42"))
-        self._ssh_user.setText(s.value("ssh/user", "orangepi"))
-        self._ssh_port.setValue(int(s.value("ssh/port", 22)))
-        self._ssh_dir.setText(s.value("ssh/remote_dir", "/home/orangepi/"))
-
         self._ser_port.setText(s.value("serial/port", "/dev/ttyUSB0"))
         baud_idx = self._ser_baud.findText(str(s.value("serial/baud", 115200)))
         if baud_idx >= 0:
@@ -306,10 +236,10 @@ class SettingsDialog(QDialog):
 
         self._ed_fontsize.setValue(int(s.value("editor/font_size", 12)))
         self._ed_tabsize.setValue(int(s.value("editor/tab_size", 4)))
-        self._ed_autosave.setValue(int(s.value("editor/autosave_min", 10)))
 
+        from core.paths import projects_root
         self._proj_dir.setText(
-            s.value("project_dir", str(Path.home() / "programas"))
+            s.value("project_dir", str(projects_root()))
         )
         sudo_val = s.value("project/use_sudo", True)
         self._proj_sudo.setChecked(
@@ -318,17 +248,13 @@ class SettingsDialog(QDialog):
 
     def _save(self):
         s = self._s
-        s.setValue("ssh/host",       self._ssh_host.text().strip())
-        s.setValue("ssh/user",       self._ssh_user.text().strip())
-        s.setValue("ssh/port",       self._ssh_port.value())
-        s.setValue("ssh/remote_dir", self._ssh_dir.text().strip())
+        s.remove("ssh")   # configurações da antiga conexão SSH (Orange Pi)
 
         s.setValue("serial/port", self._ser_port.text().strip())
         s.setValue("serial/baud", int(self._ser_baud.currentText()))
 
         s.setValue("editor/font_size",    self._ed_fontsize.value())
         s.setValue("editor/tab_size",     self._ed_tabsize.value())
-        s.setValue("editor/autosave_min", self._ed_autosave.value())
 
         s.setValue("project_dir",      self._proj_dir.text().strip())
         s.setValue("project/use_sudo", self._proj_sudo.isChecked())
@@ -344,31 +270,3 @@ class SettingsDialog(QDialog):
         )
         if path:
             self._proj_dir.setText(path)
-
-    def _test_ssh(self):
-        host = self._ssh_host.text().strip()
-        user = self._ssh_user.text().strip()
-        port = self._ssh_port.value()
-        if not host or not user:
-            self._ssh_test_result.setText("⚠ Preencha host e usuário")
-            self._ssh_test_result.setStyleSheet("color:#e8720c; font-size:11px;")
-            return
-        self._ssh_test_result.setText("Testando...")
-        self._ssh_test_result.setStyleSheet("color:#aaa; font-size:11px;")
-        try:
-            r = subprocess.run(
-                [
-                    "ssh", "-o", "ConnectTimeout=5", "-o", "BatchMode=yes",
-                    "-p", str(port), f"{user}@{host}", "echo ok"
-                ],
-                capture_output=True, text=True, timeout=8,
-            )
-            if r.returncode == 0:
-                self._ssh_test_result.setText("✓ Conexão bem-sucedida")
-                self._ssh_test_result.setStyleSheet("color:#6dba6d; font-size:11px;")
-            else:
-                self._ssh_test_result.setText(f"✗ {r.stderr.strip()[:80]}")
-                self._ssh_test_result.setStyleSheet("color:#f44; font-size:11px;")
-        except Exception as e:
-            self._ssh_test_result.setText(f"✗ {str(e)[:80]}")
-            self._ssh_test_result.setStyleSheet("color:#f44; font-size:11px;")

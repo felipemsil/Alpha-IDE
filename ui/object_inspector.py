@@ -68,7 +68,7 @@ class ObjectInspector(QWidget):
             QTabWidget::pane { border: none; background: #131313; }
             QTabBar::tab { background:#0e0e0e; color:#555; padding:4px 12px;
                            border-top:2px solid transparent; font-size:11px; }
-            QTabBar::tab:selected { color:#ddd; border-top:2px solid #e8720c;
+            QTabBar::tab:selected { color:#ddd; border-top:2px solid #6B1414;
                                     background:#131313; }
         """)
 

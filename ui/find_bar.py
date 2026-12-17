@@ -28,7 +28,7 @@ QLineEdit {
     font-size: 12px;
 }
 QLineEdit:focus {
-    border: 1px solid #e8720c;
+    border: 1px solid #6B1414;
 }
 QPushButton {
     background: transparent;
