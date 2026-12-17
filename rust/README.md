@@ -59,3 +59,19 @@ cargo test --lib
 - Sugestões de código da IA enquanto digita (só o chat foi portado).
 - Instalação de biblioteca a partir de .zip.
 - Ícone da janela.
+
+## Aba Cardputer (USB-C)
+
+`Ferramentas › Cardputer (USB-C)` ou **Ctrl+Shift+K** abre a aba do M5Stack Cardputer ADV.
+A gravação usa o [espflash](https://github.com/esp-rs/espflash) como biblioteca, sem programa externo:
+
+- **Porta**: o USB nativo do ESP32-S3 (VID 303A) aparece primeiro.
+- **Gravar no Cardputer**: um `.bin` completo (bootloader + partições, ex. `*.merged.bin`) vai para o endereço 0x0;
+  um `.bin` só de app vai para o espaço de app do Alpha Launcher (0x190000) e aparece na aba Apps do launcher.
+  O arquivo é conferido antes (cabeçalho ESP32, chip ESP32-S3, tamanho) e verificado depois de gravar.
+- **Compilar e gravar o launcher**: compila `firmware/cardputer/AlphaLauncher` com o arduino-cli
+  (`esp32:esp32:m5stack_cardputer`) e grava o resultado.
+- **Instalar dependências**: núcleo ESP32 e bibliotecas M5Cardputer e NimBLE-Arduino pelo arduino-cli.
+- **Voltar ao launcher**: apaga só o otadata, o app continua gravado.
+
+Se o Cardputer não entrar em modo de gravação, segure **G0** ao ligar.

@@ -1,0 +1,9 @@
+# Alpha Launcher — Cardputer ADV (ESP32-S3FN8, 8 MB, sem PSRAM)
+# O launcher fica na partição factory e nunca é sobrescrito.
+# O app escolhido vai para ota_0. Apagar a otadata faz o aparelho voltar ao launcher.
+# Name,   Type, SubType, Offset,   Size
+nvs,      data, nvs,     0x9000,   0x5000
+otadata,  data, ota,     0xE000,   0x2000
+factory,  app,  factory, 0x10000,  0x180000
+ota_0,    app,  ota_0,   0x190000, 0x500000
+sys,      data, fat,     0x690000, 0x170000

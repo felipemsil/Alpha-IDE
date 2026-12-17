@@ -1,5 +1,6 @@
 //! Janela principal da Alpha IDE (egui).
 use alpha_ide::core::boards::{self, Lang};
+use alpha_ide::core::cardputer;
 use alpha_ide::core::detect::DetectState;
 use alpha_ide::core::edit;
 use alpha_ide::core::highlight::{self, Syntax};
@@ -77,6 +78,21 @@ enum BottomTab {
     Serial,
     Plotter,
     Ai,
+    Cardputer,
+}
+
+/// Estado da aba Cardputer (gravação pelo USB-C).
+#[derive(Default)]
+struct CardputerUi {
+    ports: Vec<cardputer::Port>,
+    port: Option<String>,
+    file: String,
+    sketch: String,
+    fast: bool,
+    rx: Option<Receiver<cardputer::Event>>,
+    log: Vec<Line>,
+    progress: Option<(String, usize, usize)>,
+    last_scan: Option<Instant>,
 }
 
 struct Running {
@@ -143,6 +159,7 @@ pub struct AlphaApp {
     serial_autoscroll: bool,
     serial_timestamps: bool,
     plotter: Plotter,
+    cp: CardputerUi,
     // Busca
     find_open: bool,
     find_text: String,
@@ -213,6 +230,11 @@ impl AlphaApp {
             serial: None,
             serial_lines: vec![],
             serial_input: String::new(),
+            cp: CardputerUi {
+                fast: true,
+                sketch: cardputer::find_launcher_sketch().map(|p| p.display().to_string()).unwrap_or_default(),
+                ..Default::default()
+            },
             serial_ending: LineEnding::Nl,
             serial_autoscroll: true,
             serial_timestamps: false,
@@ -377,11 +399,17 @@ impl AlphaApp {
                 }
             }
         }
+        // Cardputer
+        let cp_events: Vec<cardputer::Event> = self.cp.rx.as_ref().map(|rx| rx.try_iter().collect()).unwrap_or_default();
+        for e in cp_events {
+            got = true;
+            self.on_cardputer_event(e);
+        }
         if got {
             ctx.request_repaint();
         }
         // Threads em atividade: repinta periodicamente para ler os canais.
-        let busy = self.running.is_some() || self.hid.is_some() || self.serial.is_some() || self.ai_rx.is_some() || self.hid_wait_until.is_some();
+        let busy = self.running.is_some() || self.hid.is_some() || self.serial.is_some() || self.ai_rx.is_some() || self.hid_wait_until.is_some() || self.cp.rx.is_some();
         ctx.request_repaint_after(Duration::from_millis(if busy { 50 } else { 500 }));
     }
 
@@ -894,6 +922,10 @@ impl AlphaApp {
             self.show_bottom = true;
             self.bottom_tab = BottomTab::Plotter;
         }
+        if pressed(cs, Key::K) {
+            self.show_bottom = true;
+            self.bottom_tab = BottomTab::Cardputer;
+        }
         if pressed(cs, Key::I) {
             self.libs_open = true;
         }
@@ -1302,6 +1334,11 @@ impl AlphaApp {
                 if ui.add(egui::Button::new("Assistente de IA").shortcut_text("Ctrl+Alt+A")).clicked() {
                     self.show_bottom = true;
                     self.bottom_tab = BottomTab::Ai;
+                    ui.close();
+                }
+                if ui.add(egui::Button::new("Cardputer (USB-C)").shortcut_text("Ctrl+Shift+K")).clicked() {
+                    self.show_bottom = true;
+                    self.bottom_tab = BottomTab::Cardputer;
                     ui.close();
                 }
                 if ui.button("Verificar ferramentas instaladas").clicked() {
@@ -1858,6 +1895,7 @@ impl AlphaApp {
                 (BottomTab::Serial, "Monitor serial".to_string()),
                 (BottomTab::Plotter, "Plotter".to_string()),
                 (BottomTab::Ai, "Assistente IA".to_string()),
+                (BottomTab::Cardputer, "Cardputer".to_string()),
             ];
             for (t, label) in tabs {
                 let sel = self.bottom_tab == t;
@@ -1874,6 +1912,7 @@ impl AlphaApp {
                         BottomTab::Serial => self.serial_lines.clear(),
                         BottomTab::Plotter => self.plotter.clear(),
                         BottomTab::Ai => self.ai_history.clear(),
+                        BottomTab::Cardputer => self.cp.log.clear(),
                     }
                 }
             });
@@ -1904,6 +1943,7 @@ impl AlphaApp {
             BottomTab::Serial => self.serial_tab(ui),
             BottomTab::Plotter => self.plotter_tab(ui),
             BottomTab::Ai => self.ai_tab(ui),
+            BottomTab::Cardputer => self.cardputer_tab(ui),
         }
     }
 
@@ -1969,6 +2009,222 @@ impl AlphaApp {
                 r.request_focus();
             }
         });
+    }
+
+    // ───────────── Cardputer (USB-C) ─────────────
+
+    fn cp_log(&mut self, text: impl Into<String>, kind: Kind) {
+        let text = text.into();
+        self.log(format!("[Cardputer] {text}"), kind);
+        self.cp.log.push(Line::new(text, kind));
+        if self.cp.log.len() > MAX_TERMINAL_LINES {
+            let n = self.cp.log.len() - MAX_TERMINAL_LINES;
+            self.cp.log.drain(..n);
+        }
+    }
+
+    fn cp_scan(&mut self) {
+        self.cp.ports = cardputer::list_ports();
+        self.cp.last_scan = Some(Instant::now());
+        let still_there = self.cp.port.as_ref().is_some_and(|p| self.cp.ports.iter().any(|q| &q.name == p));
+        if !still_there {
+            self.cp.port = self.cp.ports.iter().find(|p| p.esp).or(self.cp.ports.first()).map(|p| p.name.clone());
+        }
+    }
+
+    fn cp_busy(&self) -> bool {
+        self.cp.rx.is_some() || self.running.is_some()
+    }
+
+    fn cp_start(&mut self, job: cardputer::Job) {
+        if self.cp_busy() {
+            self.cp_log("Já há uma tarefa em andamento. Aguarde.", Kind::Warn);
+            return;
+        }
+        self.cp_scan();
+        let Some(port) = self.cp.port.clone() else {
+            self.cp_log("Nenhuma porta encontrada. Ligue o Cardputer pelo USB-C (cabo de dados).", Kind::Err);
+            return;
+        };
+        if self.serial.as_ref().is_some_and(|s| s.port == port) {
+            self.serial = None;
+            self.cp_log(format!("Monitor serial desconectado para liberar {port}."), Kind::Muted);
+        }
+        self.show_bottom = true;
+        self.bottom_tab = BottomTab::Cardputer;
+        self.cp.progress = None;
+        self.cp.rx = Some(cardputer::spawn(port, job, self.cp.fast));
+    }
+
+    fn on_cardputer_event(&mut self, e: cardputer::Event) {
+        match e {
+            cardputer::Event::Log(t) => self.cp_log(t, Kind::Normal),
+            cardputer::Event::Warn(t) => self.cp_log(format!("Aviso: {t}"), Kind::Warn),
+            cardputer::Event::Progress(stage, cur, total) => self.cp.progress = Some((stage, cur, total)),
+            cardputer::Event::Done(r) => {
+                self.cp.rx = None;
+                self.cp.progress = None;
+                match r {
+                    Ok(m) => self.cp_log(m, Kind::Ok),
+                    Err(m) => self.cp_log(m, Kind::Err),
+                }
+            }
+        }
+    }
+
+    fn cp_sketch_dir(&self) -> Option<PathBuf> {
+        let p = PathBuf::from(self.cp.sketch.trim());
+        p.join("AlphaLauncher.ino").is_file().then_some(p)
+    }
+
+    fn cp_arduino_steps(&mut self) -> Option<PathBuf> {
+        match tools::arduino_cli(&self.settings.arduino_cli_path) {
+            Some(c) => Some(c),
+            None => {
+                self.cp_log("arduino-cli não encontrado. Instale-o ou indique o caminho em Preferências.", Kind::Err);
+                None
+            }
+        }
+    }
+
+    fn cp_install_deps(&mut self) {
+        let Some(cli) = self.cp_arduino_steps() else { return };
+        let cli = cli.display().to_string();
+        let url = cardputer::ESP32_INDEX_URL.to_string();
+        let s = |a: &[&str]| Step::new(cli.clone(), a.iter().map(|x| x.to_string()).collect()).timeout(1800);
+        let steps = vec![
+            s(&["core", "update-index", "--additional-urls", &url]),
+            s(&["core", "install", "esp32:esp32", "--additional-urls", &url]),
+            s(&["lib", "install", "M5Cardputer", "NimBLE-Arduino"]),
+        ];
+        self.cp_log("Instalando o núcleo ESP32 e as bibliotecas M5Cardputer e NimBLE-Arduino (veja o Terminal).", Kind::Info);
+        self.start_steps(steps, "Dependências do Cardputer".into(), "Dependências instaladas.".into());
+    }
+
+    fn cp_build_launcher(&mut self) {
+        let Some(dir) = self.cp_sketch_dir() else {
+            self.cp_log("Escolha a pasta firmware/cardputer/AlphaLauncher do repositório.", Kind::Err);
+            return;
+        };
+        let Some(cli) = self.cp_arduino_steps() else { return };
+        let build = dir.join("build");
+        let step = Step::new(
+            cli.display().to_string(),
+            vec![
+                "compile".into(),
+                "-b".into(),
+                cardputer::FQBN.into(),
+                "--output-dir".into(),
+                build.display().to_string(),
+                dir.display().to_string(),
+            ],
+        )
+        .timeout(1800);
+        self.cp_log("Compilando o Alpha Launcher (a saída aparece no Terminal)...", Kind::Info);
+        self.start_steps(vec![step], "Compilar launcher".into(), "Launcher compilado.".into());
+        self.after_done = Some(Box::new(move |app: &mut AlphaApp, ok| {
+            app.bottom_tab = BottomTab::Cardputer;
+            if !ok {
+                app.cp_log("A compilação falhou; os erros estão no Terminal e na aba Erros.", Kind::Err);
+                return;
+            }
+            match cardputer::find_built_bin(&build) {
+                Some(bin) => {
+                    app.cp.file = bin.display().to_string();
+                    app.cp_log(format!("Gravando {}...", bin.display()), Kind::Info);
+                    app.cp_start(cardputer::Job::Flash(bin));
+                }
+                None => app.cp_log("Compilou, mas não achei o .bin na pasta build.", Kind::Err),
+            }
+        }));
+    }
+
+    fn cardputer_tab(&mut self, ui: &mut egui::Ui) {
+        let busy = self.cp_busy();
+        if !busy && self.cp.last_scan.is_none_or(|t| t.elapsed() > Duration::from_secs(2)) {
+            self.cp_scan();
+        }
+        ui.horizontal(|ui| {
+            ui.label("Porta:");
+            let sel = self
+                .cp
+                .port
+                .as_ref()
+                .map(|p| match self.cp.ports.iter().find(|q| &q.name == p) {
+                    Some(q) if !q.label.is_empty() => format!("{} — {}", q.name, q.label),
+                    _ => p.clone(),
+                })
+                .unwrap_or_else(|| "nenhuma".into());
+            egui::ComboBox::from_id_salt("cp_port").width(300.0).selected_text(sel).show_ui(ui, |ui| {
+                for q in &self.cp.ports {
+                    let label = if q.label.is_empty() { q.name.clone() } else { format!("{} — {}", q.name, q.label) };
+                    ui.selectable_value(&mut self.cp.port, Some(q.name.clone()), label);
+                }
+            });
+            if ui.small_button("↻").on_hover_text("Procurar portas de novo").clicked() {
+                self.cp_scan();
+            }
+            ui.checkbox(&mut self.cp.fast, "Rápido (921600 baud)");
+            if !self.cp.ports.iter().any(|p| p.esp) {
+                ui.label(
+                    RichText::new("Cardputer não visto. Use um cabo de dados; se não aparecer, segure G0 e religue.")
+                        .color(TEXT_DIM),
+                );
+            }
+        });
+        ui.horizontal(|ui| {
+            ui.label("Arquivo .bin:");
+            ui.add(TextEdit::singleline(&mut self.cp.file).desired_width(380.0).hint_text("firmware completo ou só o app"));
+            if ui.button("Escolher…").clicked() {
+                if let Some(f) = rfd::FileDialog::new().add_filter("Firmware ESP32", &["bin"]).pick_file() {
+                    self.cp.file = f.display().to_string();
+                }
+            }
+            let can = !busy && !self.cp.file.trim().is_empty();
+            if ui
+                .add_enabled(can, egui::Button::new(RichText::new("Gravar no Cardputer").color(TEXT_WHITE)).fill(ACCENT))
+                .on_hover_text("Imagem completa grava no 0x0. Só o app vai para o espaço de app e o launcher o mostra em Apps.")
+                .clicked()
+            {
+                let f = PathBuf::from(self.cp.file.trim());
+                self.cp_start(cardputer::Job::Flash(f));
+            }
+        });
+        ui.horizontal(|ui| {
+            ui.label("Alpha Launcher:");
+            ui.add(TextEdit::singleline(&mut self.cp.sketch).desired_width(300.0).hint_text("pasta firmware/cardputer/AlphaLauncher"));
+            if ui.button("…").on_hover_text("Escolher a pasta do launcher").clicked() {
+                if let Some(d) = rfd::FileDialog::new().pick_folder() {
+                    self.cp.sketch = d.display().to_string();
+                }
+            }
+            if ui.add_enabled(!busy, egui::Button::new("Instalar dependências")).on_hover_text("Núcleo ESP32 e bibliotecas M5Cardputer e NimBLE-Arduino, pelo arduino-cli").clicked() {
+                self.cp_install_deps();
+            }
+            if ui.add_enabled(!busy, egui::Button::new("Compilar e gravar o launcher")).clicked() {
+                self.cp_build_launcher();
+            }
+            if ui.add_enabled(!busy, egui::Button::new("Voltar ao launcher")).on_hover_text("Apaga só a escolha de partida; o app continua gravado").clicked() {
+                self.cp_start(cardputer::Job::BackToLauncher);
+            }
+            if ui.add_enabled(!busy, egui::Button::new("Ler informações")).clicked() {
+                self.cp_start(cardputer::Job::Info);
+            }
+        });
+        if let Some((stage, cur, total)) = &self.cp.progress {
+            let f = if *total > 0 { *cur as f32 / *total as f32 } else { 0.0 };
+            ui.add(egui::ProgressBar::new(f).text(format!("{stage}: {} / {} KB", cur / 1024, total / 1024)).animate(true));
+        } else if busy {
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.label(RichText::new("Trabalhando...").color(TEXT_DIM));
+            });
+        }
+        ui.separator();
+        let lines = std::mem::take(&mut self.cp.log);
+        let mut jump = None;
+        log_view(ui, "cp_log", &lines, &mut jump);
+        self.cp.log = lines;
     }
 
     fn plotter_tab(&mut self, ui: &mut egui::Ui) {

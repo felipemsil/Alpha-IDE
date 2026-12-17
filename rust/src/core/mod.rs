@@ -1,5 +1,6 @@
 pub mod ai;
 pub mod boards;
+pub mod cardputer;
 pub mod detect;
 pub mod edit;
 pub mod fpga;

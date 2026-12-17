@@ -9,6 +9,7 @@ dirs = "7.0.0"
 eframe = "0.38.1"
 egui_extras = "0.38.1"
 egui_plot = "0.39.0"
+espflash = { version = "4.7.0", default-features = false, features = ["serialport"] }
 hidapi = "2.6.7"
 regex = "1.13.2"
 rfd = "0.18.0"
