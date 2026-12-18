@@ -153,6 +153,25 @@ impl AlphaApp {
             .collect()
     }
 
+    /// Grava de volta no .alf o que mudou nas pastas de trabalho dos projetos abertos (arquivos
+    /// salvos, .bin/.hex gerados, arquivos copiados da placa). Sem `now`, confere a cada 2 s.
+    pub(super) fn sync_packages(&mut self, now: bool) {
+        if !now && self.last_sync.elapsed() < std::time::Duration::from_secs(2) {
+            return;
+        }
+        self.last_sync = std::time::Instant::now();
+        let mut dirs: Vec<PathBuf> = self.tabs.iter().filter_map(|t| t.dir.clone()).collect();
+        dirs.extend(self.settings.project_dir.clone());
+        dirs.sort();
+        dirs.dedup();
+        for d in dirs {
+            if let Err(e) = alpha_ide::core::pacote::sync(&d) {
+                log::error!(target: "alpha_ide::projeto", "{e}");
+                self.save_status = "Erro ao gravar o .alf (veja o Log)".into();
+            }
+        }
+    }
+
     /// Fecha a aba de um projeto; pergunta antes se há alterações não salvas.
     pub(super) fn close_proj_tab(&mut self, i: usize, force: bool) {
         if i >= self.tabs.len() {
@@ -162,6 +181,7 @@ impl AlphaApp {
             self.confirm = Some(Confirm::CloseProject(i));
             return;
         }
+        self.sync_packages(true);
         let was_current = self.cur_tab == Some(i);
         if was_current {
             self.docs.clear();

@@ -1,9 +1,11 @@
-//! Projetos .alf: cada projeto é uma pasta `Nome.alf/` com tudo dentro — o código (.c, .py,
-//! .ino, .v), o `projeto.json` (placa, linguagem, arquivo principal) e os arquivos gerados
-//! (.bin, .hex, .uf2) em `build/`. Projetos antigos (`Nome/` com um arquivo `Nome.alf` ou
-//! `alphaide.json`) viram pasta .alf na primeira vez que são abertos.
+//! Projetos .alf: cada projeto é um arquivo `Nome.alf` (um .zip, ver `pacote`) com tudo dentro —
+//! o código (.c, .py, .ino, .v), o `projeto.json` (placa, linguagem, arquivo principal) e os
+//! arquivos gerados (.bin, .hex, .uf2) em `build/`. Aberto, ele vira uma pasta de trabalho da IDE.
+//! Projetos antigos (pasta `Nome.alf/`, ou `Nome/` com um arquivo `Nome.alf` ou `alphaide.json`)
+//! viram arquivo .alf na primeira vez que são abertos.
 use super::boards::{self, Lang};
 use super::fpga;
+use super::pacote;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
@@ -67,7 +69,11 @@ pub fn display_name(dir: &Path) -> String {
 /// Lê e confere um `projeto.json` (ou .alf antigo).
 pub fn read_alf(path: &Path) -> Result<Alf, String> {
     let s = std::fs::read_to_string(path).map_err(|e| format!("não consegui ler {}: {e}", path.display()))?;
-    let a: Alf = serde_json::from_str(&s).map_err(|e| format!("{} não é um projeto .alf válido: {e}", path.display()))?;
+    parse_alf(path, &s)
+}
+
+fn parse_alf(path: &Path, s: &str) -> Result<Alf, String> {
+    let a: Alf = serde_json::from_str(s).map_err(|e| format!("{} não é um projeto .alf válido: {e}", path.display()))?;
     if a.format != ALF_FORMAT {
         return Err(format!("{} não é um projeto da Alpha IDE (formato \"{}\")", path.display(), a.format));
     }
@@ -193,12 +199,40 @@ pub fn project_dir_of(p: &Path) -> PathBuf {
     p.parent().map(Path::to_path_buf).unwrap_or_default()
 }
 
-/// Abre um projeto (migrando o formato antigo): devolve a pasta, a meta e o arquivo principal.
+/// O `projeto.json` de dentro de um arquivo .alf, conferido.
+pub fn read_package(alf: &Path) -> Result<Alf, String> {
+    let b = pacote::read_entry(alf, MANIFEST, 1 << 20).ok_or_else(|| format!("{} não tem {MANIFEST}: não é um projeto da Alpha IDE", alf.display()))?;
+    parse_alf(alf, &String::from_utf8_lossy(&b))
+}
+
+/// Placa/linguagem e as primeiras linhas do arquivo principal de um .alf, sem abrir (para a galeria).
+pub fn peek(alf: &Path) -> Option<(Meta, String)> {
+    let a = read_package(alf).ok()?;
+    let preview = pacote::read_entry(alf, &a.principal, 2048).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default();
+    Some((a.meta, preview))
+}
+
+/// O arquivo .alf de um projeto aberto (a pasta de trabalho), senão a própria pasta.
+pub fn location(dir: &Path) -> PathBuf {
+    pacote::origin_of(dir).unwrap_or_else(|| dir.to_path_buf())
+}
+
+/// Abre um projeto: o arquivo .alf, ou um projeto antigo, que vira arquivo .alf. Devolve a pasta
+/// de trabalho, a meta e o arquivo principal.
 pub fn open_project(p: &Path) -> Result<(PathBuf, Meta, Option<PathBuf>), String> {
-    let dir = migrate(&project_dir_of(p))?;
+    let alf = if pacote::is_package(p) {
+        read_package(p)?;
+        p.to_path_buf()
+    } else if let Some(o) = pacote::origin_of(&project_dir_of(p)).filter(|o| o.is_file()) {
+        o // um arquivo de dentro de uma pasta de trabalho
+    } else {
+        let dir = migrate(&project_dir_of(p))?;
+        read_alf(&dir.join(MANIFEST))?;
+        pacote::from_folder(&dir)?
+    };
+    let dir = pacote::open(&alf)?;
     let a = read_alf(&dir.join(MANIFEST))?;
     let main = main_file(&dir);
-    set_folder_icon(&dir);
     Ok((dir, a.meta, main))
 }
 
@@ -280,10 +314,18 @@ pub fn default_name(board_id: &str, lang: Lang) -> &'static str {
     }
 }
 
-/// Cria a pasta `Nome.alf/` com o `projeto.json`, o arquivo principal e `build/`.
-/// Retorna o caminho do arquivo principal.
+/// Cria o arquivo `Nome.alf` com o `projeto.json`, o arquivo principal e `build/`.
+/// Retorna o caminho do .alf.
 pub fn create(folder: &Path, name: &str, board_id: &str, lang: Lang, file_stem: &str) -> std::io::Result<PathBuf> {
-    let dir = folder.join(format!("{name}.{}", crate::familia::EXTENSAO_PROJETO));
+    let alf = folder.join(format!("{name}.{}", crate::familia::EXTENSAO_PROJETO));
+    let stage = std::env::temp_dir().join(format!("alpha-novo-{}-{}", std::process::id(), chrono::Local::now().format("%H%M%S%f"))).join(name);
+    let r = fill_new(&stage, name, board_id, lang, file_stem).and_then(|_| pacote::pack(&stage, &alf).map_err(std::io::Error::other));
+    let _ = std::fs::remove_dir_all(stage.parent().unwrap_or(&stage));
+    r.map(|_| alf)
+}
+
+fn fill_new(dir: &Path, name: &str, board_id: &str, lang: Lang, file_stem: &str) -> std::io::Result<()> {
+    let dir = dir.to_path_buf();
     std::fs::create_dir_all(&dir)?;
     let meta = Meta {
         nome: name.to_string(),
@@ -307,8 +349,7 @@ pub fn create(folder: &Path, name: &str, board_id: &str, lang: Lang, file_stem: 
     }
     std::fs::create_dir_all(dir.join(BUILD_DIR))?;
     write_manifest(&dir, &Alf::new(meta, rel(&dir, &file)))?;
-    set_folder_icon(&dir);
-    Ok(file)
+    Ok(())
 }
 
 /// Procura o projeto na pasta do arquivo ou nas de cima (sketch .ino, subpastas).
@@ -330,63 +371,79 @@ mod tests {
     #[test]
     fn cria_projeto_pic_e_ino() {
         let root = std::env::temp_dir().join(format!("alpha_proj_{}", std::process::id()));
-        let f = create(&root, "pisca", "pic18f4550", Lang::C, "main").unwrap();
-        assert!(f.ends_with("pisca.alf/main.c"));
+        let alf = create(&root, "pisca", "pic18f4550", Lang::C, "main").unwrap();
+        assert_eq!(alf, root.join("pisca.alf"));
+        assert!(pacote::is_package(&alf));
+        let (dir, meta, main) = open_project(&alf).unwrap();
+        let f = main.unwrap();
+        assert!(f.ends_with("pisca/main.c"));
         let txt = std::fs::read_to_string(&f).unwrap();
         assert!(txt.starts_with("// Projeto: pisca\n// Linguagem: C\n// Placa: PIC18F4550"));
         assert!(txt.contains("#include <xc.h>"));
-        let dir = root.join("pisca.alf");
         assert!(dir.join("projeto.json").is_file() && dir.join("build").is_dir());
-        assert_eq!(read_meta(&dir).unwrap().bootloader, "mikroe_hid");
+        assert_eq!(meta.bootloader, "mikroe_hid");
         assert_eq!(display_name(&dir), "pisca");
-        let f = create(&root, "r4", "arduino_r4_wifi", Lang::Ino, "sketch").unwrap();
-        assert!(f.ends_with("r4.alf/sketch/sketch.ino"));
+        assert_eq!(display_name(&alf), "pisca");
+        assert_eq!(location(&dir), std::fs::canonicalize(&alf).unwrap());
+        let (m, prev) = peek(&alf).unwrap();
+        assert_eq!(m.placa, "pic18f4550");
+        assert!(prev.contains("#include <xc.h>"));
+        let alf2 = create(&root, "r4", "arduino_r4_wifi", Lang::Ino, "sketch").unwrap();
+        let (d2, _, main) = open_project(&alf2).unwrap();
+        let f = main.unwrap();
+        assert!(f.ends_with("r4/sketch/sketch.ino"));
         assert_eq!(meta_for_file(&f).unwrap().1.placa, "arduino_r4_wifi");
-        assert_eq!(main_file(&root.join("r4.alf")).unwrap(), f);
-        let f = create(&root, "livre", AUTO_BOARD, Lang::Python, "main").unwrap();
-        assert!(std::fs::read_to_string(&f).unwrap().contains("Auto-selecionar"));
-        assert_eq!(read_meta(&root.join("livre.alf")).unwrap().placa, "auto");
+        let alf3 = create(&root, "livre", AUTO_BOARD, Lang::Python, "main").unwrap();
+        assert_eq!(peek(&alf3).unwrap().0.placa, "auto");
+        for d in [dir, d2] {
+            let _ = std::fs::remove_dir_all(d.parent().unwrap());
+        }
         let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
     fn alf_aberto_e_antigo_migrado() {
         let root = std::env::temp_dir().join(format!("alpha_alf_{}", std::process::id()));
-        let f = create(&root, "pisca", "rpi_pico", Lang::Python, "main").unwrap();
-        let dir = root.join("pisca.alf");
-        let a = read_alf(&dir.join(MANIFEST)).unwrap();
-        assert_eq!((a.format.as_str(), a.version, a.principal.as_str(), a.meta.placa.as_str()), ("alpha-ide", 2, "main.py", "rpi_pico"));
-        assert!(is_alf(&dir) && is_alf(&dir.join(MANIFEST)));
-        for p in [dir.clone(), dir.join(MANIFEST)] {
-            let (d, m, main) = open_project(&p).unwrap();
-            assert_eq!(d, dir);
-            assert_eq!(m.linguagem, "python");
-            assert_eq!(main.unwrap(), f);
-        }
-        // projeto da versão 1: pasta comum com Nome.alf (arquivo) dentro
+        let _ = std::fs::remove_dir_all(&root);
+        // pasta .alf da versão anterior (2): vira arquivo
+        let pasta = root.join("pisca.alf");
+        std::fs::create_dir_all(pasta.join("build")).unwrap();
+        std::fs::write(pasta.join("main.py"), "print(1)").unwrap();
+        std::fs::write(pasta.join(MANIFEST), r#"{"format":"alpha-ide","version":2,"nome":"pisca","linguagem":"python","placa":"rpi_pico","principal":"main.py"}"#).unwrap();
+        let (d, m, main) = open_project(&pasta).unwrap();
+        assert!(pacote::is_package(&pasta));
+        assert_eq!(m.linguagem, "python");
+        assert_eq!(main.unwrap(), d.join("main.py"));
+        // um arquivo de dentro da pasta de trabalho abre o mesmo projeto
+        assert_eq!(open_project(&d.join("main.py")).unwrap().0, d);
+        // projeto da versão 1: pasta comum com Nome.alf (arquivo JSON) dentro
         let old = root.join("velho");
         std::fs::create_dir_all(&old).unwrap();
         std::fs::write(old.join("main.c"), "void main(void){}").unwrap();
         std::fs::write(old.join("velho.alf"), r#"{"format":"alpha-ide","version":1,"nome":"velho","linguagem":"c","placa":"esp32","principal":"main.c"}"#).unwrap();
-        let (d, m, main) = open_project(&old.join("velho.alf")).unwrap();
-        assert_eq!(d, root.join("velho.alf"));
-        assert!(!old.exists() && d.join(MANIFEST).is_file() && !d.join("velho.alf").exists());
+        let (d1, m, main) = open_project(&old.join("velho.alf")).unwrap();
+        assert!(!old.exists() && pacote::is_package(&root.join("velho.alf")));
+        assert!(d1.join(MANIFEST).is_file() && !d1.join("velho.alf").exists());
         assert_eq!(m.placa, "esp32");
-        assert_eq!(main.unwrap(), d.join("main.c"));
+        assert_eq!(main.unwrap(), d1.join("main.c"));
         // projeto da versão PyQt6: só alphaide.json
         let py = root.join("antigo");
         std::fs::create_dir_all(&py).unwrap();
         std::fs::write(py.join("antigo.py"), "print(1)").unwrap();
         std::fs::write(py.join("alphaide.json"), r#"{"nome":"antigo","linguagem":"python","placa":"rpi_pico"}"#).unwrap();
-        let (d, _, main) = open_project(&py).unwrap();
-        assert_eq!(d, root.join("antigo.alf"));
-        assert_eq!(read_alf(&d.join(MANIFEST)).unwrap().principal, "antigo.py");
-        assert_eq!(main.unwrap(), d.join("antigo.py"));
-        // .alf de outro programa é recusado
+        let (d2, _, main) = open_project(&py).unwrap();
+        assert!(pacote::is_package(&root.join("antigo.alf")));
+        assert_eq!(read_alf(&d2.join(MANIFEST)).unwrap().principal, "antigo.py");
+        assert_eq!(main.unwrap(), d2.join("antigo.py"));
+        // .alf de outro programa é recusado e fica como está
         let falso = root.join("x.alf");
         std::fs::create_dir_all(&falso).unwrap();
         std::fs::write(falso.join(MANIFEST), r#"{"format":"outro","version":1}"#).unwrap();
         assert!(open_project(&falso).is_err());
+        assert!(falso.is_dir());
+        for d in [d, d1, d2] {
+            let _ = std::fs::remove_dir_all(d.parent().unwrap());
+        }
         let _ = std::fs::remove_dir_all(&root);
     }
 }

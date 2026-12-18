@@ -11,6 +11,7 @@ pub mod interactive;
 pub mod libraries;
 pub mod logging;
 pub mod mikroe;
+pub mod pacote;
 pub mod paths;
 pub mod pic18;
 pub mod plotter;

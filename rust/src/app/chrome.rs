@@ -648,7 +648,7 @@ impl AlphaApp {
                 let tip = self.tabs[i]
                     .dir
                     .as_ref()
-                    .map(|d| d.display().to_string())
+                    .map(|d| project::location(d).display().to_string())
                     .unwrap_or_else(|| "Arquivos soltos".into());
                 let (r, x) = header_tab(
                     ui,
@@ -1261,19 +1261,20 @@ impl AlphaApp {
                     }
                     ui.separator();
                 }
-                // Local do projeto (clique abre a pasta)
-                let dir = self.settings.project_dir.clone();
+                // Local do projeto: o arquivo .alf (clique abre a pasta onde ele está)
+                let dir = self.settings.project_dir.as_deref().map(project::location);
                 let label = match &dir {
                     Some(d) => format!("Local: {}", short_path(d)),
                     None => "Local: sem pasta".into(),
                 };
                 let r = ui.add(egui::Button::new(small(&label, MUTED)).frame(false)).on_hover_text(match &dir {
-                    Some(d) => format!("{}\nClique para abrir a pasta", d.display()),
+                    Some(d) => format!("{}\nClique para abrir a pasta onde ele está", d.display()),
                     None => "Arquivo fora de um projeto".into(),
                 });
                 if r.clicked() {
                     if let Some(d) = &dir {
-                        logging::open_folder(d);
+                        let folder = if d.is_file() { d.parent().unwrap_or(d) } else { d.as_path() };
+                        logging::open_folder(folder);
                     }
                 }
             });

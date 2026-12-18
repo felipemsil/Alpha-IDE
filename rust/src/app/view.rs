@@ -63,7 +63,7 @@ fn scan_sketchbook() -> Vec<SketchItem> {
         .map(|rd| {
             rd.flatten()
                 .map(|e| e.path())
-                .filter(|p| p.is_dir())
+                .filter(|p| p.is_dir() || alpha_ide::core::pacote::is_package(p))
                 .filter(|p| {
                     let n = p.file_name().unwrap_or_default().to_string_lossy();
                     !n.starts_with('.') && n != "build" && n != "__pycache__"
@@ -85,7 +85,9 @@ fn scan_sketchbook() -> Vec<SketchItem> {
         .map(|(t, p)| {
             let name = project::display_name(&p);
             let (mut board, mut lang) = (String::new(), String::new());
-            if let Some(m) = project::read_meta(&p) {
+            // Arquivo .alf: lê de dentro dele, sem abrir; pasta de projeto antigo: lê da pasta.
+            let packed = project::peek(&p);
+            if let Some(m) = packed.as_ref().map(|(m, _)| m.clone()).or_else(|| project::read_meta(&p)) {
                 board = board_short(&m.placa);
                 lang = match m.linguagem.to_lowercase().as_str() {
                     "python" => "MicroPython",
@@ -97,8 +99,14 @@ fn scan_sketchbook() -> Vec<SketchItem> {
                 }
                 .to_string();
             }
-            let main = project::main_file(&p);
-            let preview = main.as_deref().map(read_preview).unwrap_or_default();
+            let (main, preview) = match &packed {
+                Some((_, text)) => (Some(p.clone()), preview_lines(text)),
+                None => {
+                    let main = project::main_file(&p);
+                    let preview = main.as_deref().map(read_preview).unwrap_or_default();
+                    (main, preview)
+                }
+            };
             SketchItem {
                 main,
                 path: p,
@@ -137,11 +145,11 @@ fn read_preview(path: &Path) -> Vec<String> {
     let n = std::fs::File::open(path)
         .and_then(|mut f| f.read(&mut buf))
         .unwrap_or(0);
-    String::from_utf8_lossy(&buf[..n])
-        .lines()
-        .take(8)
-        .map(|l| l.replace('\t', "    "))
-        .collect()
+    preview_lines(&String::from_utf8_lossy(&buf[..n]))
+}
+
+fn preview_lines(text: &str) -> Vec<String> {
+    text.lines().take(8).map(|l| l.replace('\t', "    ")).collect()
 }
 
 /// "hoje, 14:20", "ontem, 09:10", "12 dez, 10:00" ou "12 dez 2025".

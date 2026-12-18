@@ -6,11 +6,15 @@ instalador só para o usuário e atualização pelo GitHub Releases.
 
 ## O formato .alf
 
-Cada projeto é uma pasta `NomeDoProjeto.alf/`. Dentro dela ficam o código (.c, .py, .ino),
-o `projeto.json` (placa, linguagem, arquivo principal, data) e a pasta `build/`, onde vão os
-.hex e .bin gerados, incluindo o .bin do Cardputer. No Windows a pasta mostra o ícone do .alf.
-A placa pode ser `auto`: o projeto usa a placa que estiver conectada. Projetos antigos
-(pasta com um arquivo .alf ao lado do código) são convertidos na primeira vez que abrem.
+Cada projeto é um arquivo só, `NomeDoProjeto.alf`, que por dentro é um .zip (como o .docx).
+Dentro dele ficam o código (.c, .py, .ino), o `projeto.json` (placa, linguagem, arquivo
+principal) e a pasta `build/`, onde vão os .hex e .bin gerados, incluindo o .bin do Cardputer.
+Dois cliques abrem o projeto na Alpha IDE, que desempacota numa pasta de trabalho
+(`%LOCALAPPDATA%\AlphaIDE\abertos`) e grava tudo de volta no .alf a cada mudança. Se a IDE
+fechar sem gravar, o que faltou volta ao .alf na próxima vez que o projeto abrir.
+A placa pode ser `auto`: o projeto usa a placa que estiver conectada. Projetos antigos (pasta
+`Nome.alf/`, ou pasta com um arquivo .alf ao lado do código) viram arquivo .alf na primeira vez
+que abrem; a pasta antiga fica guardada em `.alpha-antigos/`, ao lado.
 
 Há dois ícones prontos em `assets/`:
 

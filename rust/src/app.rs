@@ -253,6 +253,8 @@ pub struct AlphaApp {
     // Gerenciadores de placas e de bibliotecas
     bm: managers::BoardMgrUi,
     libs: managers::LibsUi,
+    /// Última vez que as pastas de trabalho foram conferidas e gravadas de volta nos .alf.
+    last_sync: std::time::Instant,
 }
 
 impl AlphaApp {
@@ -375,6 +377,7 @@ impl AlphaApp {
             inline: Default::default(),
             bm: Default::default(),
             libs: Default::default(),
+            last_sync: std::time::Instant::now(),
         };
         log::info!("Alpha IDE (Rust) — raiz: {}", paths::ide_root().display());
         // Só a cópia instalada no Windows procura sozinha (a portátil fica como está).
@@ -941,8 +944,8 @@ impl AlphaApp {
                 self.settings.project_dir = Some(dir.clone());
                 self.sketch_sel = Some(dir.clone());
                 self.sketch_cache = None;
-                self.settings.push_recent(dir.clone());
-                log::info!(target: "alpha_ide::projeto", "Projeto aberto: {} ({})", dir.display(), meta.placa);
+                self.settings.push_recent(project::location(&dir));
+                log::info!(target: "alpha_ide::projeto", "Projeto aberto: {} ({}), pasta de trabalho {}", project::location(&dir).display(), meta.placa, dir.display());
                 match main {
                     Some(f) => self.open_path(&f),
                     None => self.log(
@@ -1031,15 +1034,16 @@ impl AlphaApp {
         }
     }
 
-    /// Abrir projeto: escolhe a pasta .alf (ou a pasta de um projeto antigo).
+    /// Abrir projeto: escolhe o arquivo .alf.
     pub(crate) fn open_project_dialog(&mut self) {
         let start = paths::projects_root();
-        if let Some(d) = rfd::FileDialog::new()
+        if let Some(f) = rfd::FileDialog::new()
             .set_title("Abrir projeto .alf")
             .set_directory(start)
-            .pick_folder()
+            .add_filter("Projeto da Alpha IDE", &[alpha_ide::familia::EXTENSAO_PROJETO])
+            .pick_file()
         {
-            self.open_alf(&d);
+            self.open_alf(&f);
         }
     }
 
@@ -1082,6 +1086,7 @@ impl AlphaApp {
                 d.path = Some(path.clone());
                 self.settings.push_recent(path);
                 self.sketch_cache = None;
+                self.sync_packages(true);
                 self.save_status = format!("Salvo {}", chrono::Local::now().format("%H:%M:%S"));
                 true
             }
@@ -1734,6 +1739,7 @@ impl eframe::App for AlphaApp {
         }
         self.pump_channels(&ctx);
         self.panels_tick(&ctx);
+        self.sync_packages(false);
         self.managers_pump();
         self.cardputer_watch();
         self.shortcuts(&ctx);
@@ -1748,6 +1754,7 @@ impl eframe::App for AlphaApp {
     }
 
     fn on_exit(&mut self) {
+        self.sync_packages(true);
         self.settings.open_files = self.all_open_files();
         self.debug_stop();
         self.shell_stop();
