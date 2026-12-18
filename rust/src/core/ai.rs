@@ -29,3 +29,44 @@ pub fn chat(url: String, model: String, history: Vec<Msg>, context: String, tx: 
         let _ = tx.send(res);
     });
 }
+
+/// Lista os modelos instalados no Ollama (botão "Verificar conexão com Ollama").
+pub fn list_models(url: String, tx: Sender<Result<Vec<String>, String>>) {
+    std::thread::spawn(move || {
+        let res = ureq::get(format!("{}/api/tags", url.trim_end_matches('/')))
+            .call()
+            .map_err(|e| format!("Ollama não respondeu em {url}: {e}"))
+            .and_then(|mut r| r.body_mut().read_json::<serde_json::Value>().map_err(|e| e.to_string()))
+            .map(|v| {
+                v["models"]
+                    .as_array()
+                    .map(|a| a.iter().filter_map(|m| m["name"].as_str().map(String::from)).collect())
+                    .unwrap_or_default()
+            });
+        let _ = tx.send(res);
+    });
+}
+
+/// Blocos ``` de uma resposta, sem a linha da linguagem (como code_blocks() do PyQt6).
+pub fn code_blocks(text: &str) -> Vec<String> {
+    let mut out = vec![];
+    let mut rest = text;
+    while let Some(a) = rest.find("```") {
+        let after = &rest[a + 3..];
+        let Some(nl) = after.find('\n') else { break };
+        let body = &after[nl + 1..];
+        let Some(end) = body.find("```") else { break };
+        out.push(body[..end].trim_end_matches('\n').to_string());
+        rest = &body[end + 3..];
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn blocos_de_codigo() {
+        let t = "Veja:\n```c\nint x;\n```\ne\n```\nprint(1)\n```";
+        assert_eq!(super::code_blocks(t), vec!["int x;".to_string(), "print(1)".to_string()]);
+    }
+}

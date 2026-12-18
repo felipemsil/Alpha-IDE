@@ -16,6 +16,7 @@ pub mod runner;
 pub mod serial;
 pub mod settings;
 pub mod snippets;
+pub mod templates;
 pub mod theme;
 pub mod tools;
 pub mod xc8;

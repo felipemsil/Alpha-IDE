@@ -34,8 +34,8 @@ pub const SYN_INC: Color32 = hex(0x9cdcfe);
 pub const TERM_OK: Color32 = hex(0x6dba6d);
 pub const TERM_ERR: Color32 = hex(0xff4444);
 pub const TERM_INFO: Color32 = hex(0x5aaaee);
-pub const TERM_MUTED: Color32 = hex(0x666666);
-pub const TERM_WARN: Color32 = hex(0xd08a3a);
+pub const TERM_MUTED: Color32 = hex(0x444444);
+pub const TERM_WARN: Color32 = hex(0x7a2020);
 pub const SELECTION: Color32 = hex(0x264f78);
 
 pub const PLOT_COLORS: [Color32; 8] = [

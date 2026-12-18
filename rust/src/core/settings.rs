@@ -28,7 +28,7 @@ impl Default for Settings {
             recents: vec![],
             open_files: vec![],
             project_dir: None,
-            font_size: 14.0,
+            font_size: 16.0,
             serial_baud: 9600,
             arduino_cli_path: String::new(),
             pic_hid_bootstart: 0,
@@ -47,7 +47,13 @@ fn file() -> PathBuf {
 
 impl Settings {
     pub fn load() -> Settings {
-        std::fs::read_to_string(file()).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default()
+        let mut s: Settings =
+            std::fs::read_to_string(file()).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
+        // Versões anteriores usavam 14 px; o editor PyQt6 usa 12 pt (16 px).
+        if s.font_size == 14.0 {
+            s.font_size = 16.0;
+        }
+        s
     }
     pub fn save(&self) {
         if let Ok(s) = serde_json::to_string_pretty(self) {

@@ -25,6 +25,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
+mod view;
+
 const MAX_TERMINAL_LINES: usize = 5000;
 const MAX_SERIAL_LINES: usize = 5000;
 
@@ -78,7 +80,6 @@ enum BottomTab {
     Errors,
     Serial,
     Plotter,
-    Ai,
     Cardputer,
     Log,
 }
@@ -124,6 +125,7 @@ struct Completion {
 enum Confirm {
     CloseTab(usize),
     Quit,
+    DeleteProject(PathBuf),
 }
 
 pub struct AlphaApp {
@@ -158,7 +160,6 @@ pub struct AlphaApp {
     serial_lines: Vec<String>,
     serial_input: String,
     serial_ending: LineEnding,
-    serial_autoscroll: bool,
     serial_timestamps: bool,
     plotter: Plotter,
     cp: CardputerUi,
@@ -195,22 +196,31 @@ pub struct AlphaApp {
     ai_input: String,
     ai_with_file: bool,
     ai_rx: Option<Receiver<Result<String, String>>>,
-    // Árvore lateral
-    tree_cache: Option<(PathBuf, Instant, Vec<TreeEntry>)>,
+    /// Painel do assistente à direita (botão da barra / Ctrl+Alt+A).
+    ai_open: bool,
+    ai_status: String,
+    ai_blocks: Vec<String>,
+    ai_block_sel: usize,
+    ai_models_rx: Option<Receiver<Result<Vec<String>, String>>>,
+    // Diálogos pequenos
+    new_file_open: bool,
+    new_file_name: String,
+    git_open: bool,
+    // Sketchbook (lateral)
+    sketch_filter: String,
+    sketch_sel: Option<PathBuf>,
+    sketch_cache: Option<(Instant, Vec<view::SketchItem>)>,
+    serial_port_text: String,
+    save_status: String,
     err_re: Regex,
     py_err_re: Regex,
 }
 
-#[derive(Clone)]
-struct TreeEntry {
-    depth: usize,
-    path: PathBuf,
-    is_dir: bool,
-}
-
 impl AlphaApp {
     pub fn new(cc: &eframe::CreationContext<'_>, args: Vec<PathBuf>) -> Self {
-        apply_theme(&cc.egui_ctx);
+        egui_extras::install_image_loaders(&cc.egui_ctx);
+        crate::look::install_fonts(&cc.egui_ctx);
+        crate::look::apply_style(&cc.egui_ctx);
         let settings = Settings::load();
         let (log_tx, log_rx) = unbounded();
         let (done_tx, done_rx) = unbounded();
@@ -254,7 +264,6 @@ impl AlphaApp {
             crash_notice: logging::unseen_crash(),
             frames: 0,
             serial_ending: LineEnding::Nl,
-            serial_autoscroll: true,
             serial_timestamps: false,
             plotter: Plotter::default(),
             find_open: false,
@@ -277,16 +286,29 @@ impl AlphaApp {
             ai_input: String::new(),
             ai_with_file: true,
             ai_rx: None,
-            tree_cache: None,
+            ai_open: false,
+            ai_status: "Ollama local · arquivo e seleção como contexto".into(),
+            ai_blocks: vec![],
+            ai_block_sel: 0,
+            ai_models_rx: None,
+            new_file_open: false,
+            new_file_name: String::new(),
+            git_open: false,
+            sketch_filter: String::new(),
+            sketch_sel: None,
+            sketch_cache: None,
+            serial_port_text: String::new(),
+            save_status: "Salvo".into(),
             err_re: Regex::new(r"^(?:\$ )?(.+?\.(?:c|h|cpp|ino|v|sv)):(\d+)(?::(\d+))?:").unwrap(),
             py_err_re: Regex::new(r#"File "(.+?)", line (\d+)"#).unwrap(),
         };
-        app.log(format!("Alpha IDE (Rust) — raiz: {}", paths::ide_root().display()), Kind::Muted);
-        let mut to_open: Vec<PathBuf> = args;
-        if to_open.is_empty() {
-            to_open = app.settings.open_files.clone();
-        }
-        for p in to_open {
+        log::info!("Alpha IDE (Rust) — raiz: {}", paths::ide_root().display());
+        // Mesmas linhas iniciais do terminal da versão PyQt6.
+        app.log("Alpha IDE — pronto", Kind::Muted);
+        app.log("Ctrl+N: Novo projeto  |  Ctrl+E: Executar  |  Ctrl+R: Verificar", Kind::Info);
+        app.log("Templates: menu Debug  |  Gerenciadores: menu Ferramentas  |  Versões: menu Git", Kind::Muted);
+        // Como na versão PyQt6, começa na tela inicial; só abre o que vier na linha de comando.
+        for p in args {
             if p.is_file() {
                 app.open_path(&p);
             }
@@ -415,9 +437,29 @@ impl AlphaApp {
                 got = true;
                 self.ai_rx = None;
                 match r {
-                    Ok(t) => self.ai_history.push(ai::Msg { role: "assistant".into(), content: t }),
-                    Err(e) => self.ai_history.push(ai::Msg { role: "erro".into(), content: e }),
+                    Ok(t) => {
+                        self.ai_blocks = ai::code_blocks(&t);
+                        self.ai_block_sel = 0;
+                        self.ai_status = "Resposta pronta · revise e compile antes de gravar".into();
+                        self.ai_history.push(ai::Msg { role: "assistant".into(), content: t });
+                    }
+                    Err(e) => {
+                        self.ai_status = e.clone();
+                        self.ai_history.push(ai::Msg { role: "erro".into(), content: e });
+                    }
                 }
+            }
+        }
+        if let Some(rx) = &self.ai_models_rx {
+            if let Ok(r) = rx.try_recv() {
+                got = true;
+                self.ai_models_rx = None;
+                let model = self.settings.ollama_model.clone();
+                self.ai_status = match r {
+                    Ok(m) if m.iter().any(|x| x == &model || x.trim_end_matches(":latest") == model) => format!("Conectado · {model}"),
+                    Ok(_) => format!("Modelo ausente. Execute: ollama pull {model}"),
+                    Err(e) => e,
+                };
             }
         }
         // Log da IDE e avisos de erro na tela
@@ -561,6 +603,7 @@ impl AlphaApp {
             SessionEvent::Progress(d, t) => self.progress = Some((d, t)),
             SessionEvent::UploadFinished(rc) => {
                 self.progress = None;
+                self.save_status = if rc == 0 { "Gravado".into() } else { "Falha na gravação".into() };
                 if rc != 0 {
                     self.bottom_tab = BottomTab::Terminal;
                 }
@@ -647,23 +690,6 @@ impl AlphaApp {
         }
     }
 
-    fn open_folder_dialog(&mut self) {
-        if let Some(d) = rfd::FileDialog::new().set_directory(paths::projects_root()).pick_folder() {
-            if let Some(meta) = project::read_meta(&d) {
-                self.settings.board_id = meta.placa.clone();
-            }
-            self.settings.project_dir = Some(d.clone());
-            self.tree_cache = None;
-            // Abre o arquivo principal, se houver
-            if let Ok(rd) = std::fs::read_dir(&d) {
-                let mut files: Vec<PathBuf> = rd.flatten().map(|e| e.path()).filter(|p| p.is_file() && is_code(p)).collect();
-                files.sort();
-                if let Some(f) = files.first() {
-                    self.open_path(f);
-                }
-            }
-        }
-    }
 
     fn save_doc(&mut self, i: usize) -> bool {
         let Some(d) = self.docs.get(i) else { return false };
@@ -693,7 +719,8 @@ impl AlphaApp {
                 }
                 d.path = Some(path.clone());
                 self.settings.push_recent(path);
-                self.tree_cache = None;
+                self.sketch_cache = None;
+                self.save_status = format!("Salvo {}", chrono::Local::now().format("%H:%M:%S"));
                 true
             }
             Err(e) => {
@@ -940,7 +967,6 @@ impl AlphaApp {
                 if let Some(d) = self.docs.get_mut(self.active) {
                     d.path = Some(n.clone());
                 }
-                self.tree_cache = None;
                 self.log(format!("Sketch movido para {}", n.display()), Kind::Ok);
             }
             Err(e) => self.log(format!("Não foi possível mover: {e}"), Kind::Err),
@@ -973,8 +999,10 @@ impl AlphaApp {
             self.libs_open = true;
         }
         if pressed(ca, Key::A) {
-            self.show_bottom = true;
-            self.bottom_tab = BottomTab::Ai;
+            self.ai_open = !self.ai_open;
+        }
+        if pressed(ca, Key::G) {
+            self.git_open = true;
         }
         if pressed(ctrl, Key::N) {
             self.open_wizard();
@@ -1133,7 +1161,6 @@ impl AlphaApp {
                 self.wizard.open = false;
                 self.open_path(&f);
                 self.settings.project_dir = Some(folder.join(&name));
-                self.tree_cache = None;
                 self.log(format!("Projeto: {name}  |  {}  |  {}", boards::board(&board).name, lang.label()), Kind::Info);
             }
             Err(e) => self.log(format!("Erro ao criar o projeto: {e}"), Kind::Err),
@@ -1145,12 +1172,6 @@ fn same_file(a: &Path, b: &Path) -> bool {
     a == b || (std::fs::canonicalize(a).ok().is_some() && std::fs::canonicalize(a).ok() == std::fs::canonicalize(b).ok())
 }
 
-fn is_code(p: &Path) -> bool {
-    matches!(
-        p.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).as_deref(),
-        Some("py" | "c" | "h" | "ino" | "cpp" | "v" | "sv")
-    )
-}
 
 fn chrono_now() -> String {
     chrono::Local::now().format("%H:%M:%S%.3f").to_string()
@@ -1200,13 +1221,6 @@ fn kind_color(k: Kind) -> Color32 {
     }
 }
 
-fn apply_theme(ctx: &egui::Context) {
-    alpha_ide::core::theme::apply(ctx);
-    ctx.global_style_mut(|s| {
-        s.spacing.item_spacing = egui::vec2(6.0, 4.0);
-        s.spacing.button_padding = egui::vec2(8.0, 3.0);
-    });
-}
 
 // ───────────────────────────── Interface ─────────────────────────────
 
@@ -1226,33 +1240,7 @@ impl eframe::App for AlphaApp {
         self.handle_close(&ctx);
         self.update_title(&ctx);
 
-        egui::Panel::top("menubar")
-            .frame(egui::Frame::new().fill(BG_TOPBAR).inner_margin(egui::Margin::symmetric(6, 3)))
-            .show(ui, |ui| self.menu_bar(ui));
-        egui::Panel::top("toolbar")
-            .frame(egui::Frame::new().fill(BG_TOOLBAR).inner_margin(egui::Margin::symmetric(8, 4)))
-            .show(ui, |ui| self.toolbar(ui));
-        egui::Panel::bottom("statusbar")
-            .frame(egui::Frame::new().fill(BG_STATUSBAR).inner_margin(egui::Margin::symmetric(8, 2)))
-            .show(ui, |ui| self.status_bar(ui));
-        if self.show_bottom {
-            egui::Panel::bottom("bottom")
-                .resizable(true)
-                .default_size(220.0)
-                .size_range(80.0..=900.0)
-                .frame(egui::Frame::new().fill(BG_BOTTOM).inner_margin(egui::Margin::same(4)))
-                .show(ui, |ui| self.bottom_panel(ui));
-        }
-        if self.show_sidebar {
-            egui::Panel::left("sidebar")
-                .resizable(true)
-                .default_size(220.0)
-                .frame(egui::Frame::new().fill(BG_SIDEBAR).inner_margin(egui::Margin::same(6)))
-                .show(ui, |ui| self.sidebar(ui));
-        }
-        egui::CentralPanel::default()
-            .frame(egui::Frame::new().fill(BG_EDITOR))
-            .show(ui, |ui| self.central(ui));
+        self.layout(ui);
 
         self.windows(&ctx);
         self.toasts_ui(&ctx);
@@ -1282,482 +1270,6 @@ impl AlphaApp {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             self.confirm = Some(Confirm::Quit);
         }
-    }
-
-    fn menu_bar(&mut self, ui: &mut egui::Ui) {
-        egui::MenuBar::new().ui(ui, |ui| {
-            ui.label(RichText::new("α").color(ACCENT).strong().size(16.0));
-            ui.menu_button("Arquivo", |ui| {
-                if ui.add(egui::Button::new("Novo projeto…").shortcut_text("Ctrl+N")).clicked() {
-                    self.open_wizard();
-                    ui.close();
-                }
-                if ui.button("Novo arquivo").clicked() {
-                    let syn = if self.board().default_lang == Lang::Python { Syntax::Python } else { Syntax::C };
-                    self.new_doc(None, String::new());
-                    if let Some(d) = self.docs.last_mut() {
-                        d.syntax = syn;
-                    }
-                    ui.close();
-                }
-                if ui.add(egui::Button::new("Abrir arquivo…").shortcut_text("Ctrl+O")).clicked() {
-                    self.open_dialog();
-                    ui.close();
-                }
-                if ui.button("Abrir pasta de projeto…").clicked() {
-                    self.open_folder_dialog();
-                    ui.close();
-                }
-                ui.menu_button("Recentes", |ui| {
-                    let rec = self.settings.recents.clone();
-                    if rec.is_empty() {
-                        ui.label(RichText::new("(nenhum)").color(TEXT_DIM));
-                    }
-                    for r in rec {
-                        if ui.button(r.display().to_string()).clicked() {
-                            self.open_path(&r);
-                            ui.close();
-                        }
-                    }
-                });
-                ui.separator();
-                if ui.add(egui::Button::new("Salvar").shortcut_text("Ctrl+S")).clicked() {
-                    let i = self.active;
-                    self.save_doc(i);
-                    ui.close();
-                }
-                if ui.add(egui::Button::new("Salvar tudo").shortcut_text("Ctrl+Shift+S")).clicked() {
-                    self.save_all();
-                    ui.close();
-                }
-                if ui.add(egui::Button::new("Fechar aba").shortcut_text("Ctrl+W")).clicked() {
-                    let i = self.active;
-                    self.close_tab(i, false);
-                    ui.close();
-                }
-                ui.separator();
-                if ui.add(egui::Button::new("Configurações…").shortcut_text("Ctrl+,")).clicked() {
-                    self.settings_open = true;
-                    ui.close();
-                }
-                if ui.button("Sair").clicked() {
-                    ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
-                    ui.close();
-                }
-            });
-            ui.menu_button("Editar", |ui| {
-                if ui.add(egui::Button::new("Localizar").shortcut_text("Ctrl+F")).clicked() {
-                    self.find_open = true;
-                    self.find_focus = true;
-                    ui.close();
-                }
-                if ui.add(egui::Button::new("Substituir").shortcut_text("Ctrl+H")).clicked() {
-                    self.find_open = true;
-                    ui.close();
-                }
-                if ui.add(egui::Button::new("Ir para linha…").shortcut_text("Ctrl+G")).clicked() {
-                    self.goto_open = true;
-                    ui.close();
-                }
-                ui.separator();
-                ui.label(RichText::new("No editor: Ctrl+D duplica · Ctrl+/ comenta · Ctrl+Espaço completa · Tab expande snippet").color(TEXT_DIM));
-                ui.separator();
-                if ui.add(egui::Button::new("Formatar código").shortcut_text("Ctrl+T")).clicked() {
-                    self.cmd_format();
-                    ui.close();
-                }
-            });
-            ui.menu_button("Sketch", |ui| {
-                if ui.add(egui::Button::new("Verificar / compilar").shortcut_text("Ctrl+R")).clicked() {
-                    self.cmd_verify();
-                    ui.close();
-                }
-                if ui.add(egui::Button::new("Executar / gravar").shortcut_text("Ctrl+E")).clicked() {
-                    self.cmd_run();
-                    ui.close();
-                }
-                if ui.button("Parar").clicked() {
-                    self.cmd_stop();
-                    ui.close();
-                }
-                ui.separator();
-                if ui.button("Mover sketch .ino para pasta própria").clicked() {
-                    self.fix_sketch();
-                    ui.close();
-                }
-                if ui.checkbox(&mut self.settings.fpga_flash, "FPGA: gravar na flash (senão, só SRAM)").changed() {
-                    self.settings.save();
-                }
-            });
-            ui.menu_button("PIC", |ui| {
-                if ui.add(egui::Button::new("Gravar .hex no PIC…").shortcut_text("Ctrl+U")).clicked() {
-                    self.cmd_upload_hex();
-                    ui.close();
-                }
-                if ui.button("Reiniciar PIC (sair do bootloader)").clicked() {
-                    self.cmd_pic_reboot();
-                    ui.close();
-                }
-                if ui.button("Verificar ferramentas").clicked() {
-                    self.tools_open = true;
-                    ui.close();
-                }
-            });
-            ui.menu_button("Ferramentas", |ui| {
-                if ui.add(egui::Button::new("Bibliotecas…").shortcut_text("Ctrl+Shift+I")).clicked() {
-                    self.libs_open = true;
-                    ui.close();
-                }
-                if ui.add(egui::Button::new("Monitor serial").shortcut_text("Ctrl+Shift+M")).clicked() {
-                    self.show_bottom = true;
-                    self.bottom_tab = BottomTab::Serial;
-                    ui.close();
-                }
-                if ui.add(egui::Button::new("Plotter serial").shortcut_text("Ctrl+Shift+P")).clicked() {
-                    self.show_bottom = true;
-                    self.bottom_tab = BottomTab::Plotter;
-                    ui.close();
-                }
-                if ui.add(egui::Button::new("Assistente de IA").shortcut_text("Ctrl+Alt+A")).clicked() {
-                    self.show_bottom = true;
-                    self.bottom_tab = BottomTab::Ai;
-                    ui.close();
-                }
-                if ui.add(egui::Button::new("Cardputer (USB-C)").shortcut_text("Ctrl+Shift+K")).clicked() {
-                    self.show_bottom = true;
-                    self.bottom_tab = BottomTab::Cardputer;
-                    ui.close();
-                }
-                if ui.button("Log da IDE").clicked() {
-                    self.show_bottom = true;
-                    self.bottom_tab = BottomTab::Log;
-                    ui.close();
-                }
-                if ui.button("Gerar relatório de erro").clicked() {
-                    self.make_report(ui.ctx());
-                    ui.close();
-                }
-                if ui.button("Verificar ferramentas instaladas").clicked() {
-                    self.tools_open = true;
-                    ui.close();
-                }
-                ui.menu_button("Git (somente leitura)", |ui| {
-                    for (k, l) in [("status", "Status"), ("log", "Histórico"), ("diff", "Diferenças")] {
-                        if ui.button(l).clicked() {
-                            self.cmd_git(k);
-                            ui.close();
-                        }
-                    }
-                });
-            });
-            ui.menu_button("Exibir", |ui| {
-                ui.checkbox(&mut self.show_sidebar, "Painel lateral (Ctrl+B)");
-                ui.checkbox(&mut self.show_bottom, "Painel inferior (Ctrl+J)");
-                if ui.add(egui::Button::new("Tela cheia").shortcut_text("F11")).clicked() {
-                    toggle_fullscreen(ui.ctx());
-                    ui.close();
-                }
-                ui.horizontal(|ui| {
-                    ui.label("Fonte do editor");
-                    if ui.add(egui::Slider::new(&mut self.settings.font_size, 9.0..=28.0).step_by(1.0)).changed() {
-                        for d in self.docs.iter_mut() {
-                            d.hl = None;
-                        }
-                    }
-                });
-            });
-            ui.menu_button("Ajuda", |ui| {
-                if ui.button("Sobre a Alpha IDE").clicked() {
-                    self.about_open = true;
-                    ui.close();
-                }
-            });
-        });
-    }
-
-    fn toolbar(&mut self, ui: &mut egui::Ui) {
-        ui.horizontal(|ui| {
-            let busy = self.running.is_some();
-            let b = |t: &str| egui::Button::new(RichText::new(t).size(15.0).color(TEXT_WHITE)).fill(ACCENT).min_size(egui::vec2(34.0, 28.0));
-            if ui.add_enabled(!busy, b("✔")).on_hover_text("Verificar / compilar (Ctrl+R)").clicked() {
-                self.cmd_verify();
-            }
-            if ui.add_enabled(!busy, b("➜")).on_hover_text("Executar / gravar (Ctrl+E)").clicked() {
-                self.cmd_run();
-            }
-            if ui.add_enabled(busy || self.hid_wait_until.is_some(), b("■")).on_hover_text("Parar").clicked() {
-                self.cmd_stop();
-            }
-            ui.separator();
-            if ui.button("Novo").on_hover_text("Novo projeto (Ctrl+N)").clicked() {
-                self.open_wizard();
-            }
-            if ui.button("Abrir").on_hover_text("Abrir arquivo (Ctrl+O)").clicked() {
-                self.open_dialog();
-            }
-            if ui.button("Salvar").on_hover_text("Salvar (Ctrl+S)").clicked() {
-                let i = self.active;
-                self.save_doc(i);
-            }
-            ui.separator();
-            // Placa
-            let cur = self.settings.board_id.clone();
-            egui::ComboBox::from_id_salt("board_combo")
-                .selected_text(format!("{}  ·  {}", boards::board(&cur).name, boards::board(&cur).chip))
-                .width(230.0)
-                .show_ui(ui, |ui| {
-                    for bd in boards::BOARDS {
-                        if ui.selectable_label(cur == bd.id, format!("{}  ({})", bd.name, bd.chip)).clicked() {
-                            self.settings.board_id = bd.id.to_string();
-                        }
-                    }
-                });
-            // Porta
-            let ports = self.det.ports.clone();
-            let label = self.port.clone().unwrap_or_else(|| "sem porta".into());
-            egui::ComboBox::from_id_salt("port_combo").selected_text(label).width(130.0).show_ui(ui, |ui| {
-                if ports.is_empty() {
-                    ui.label(RichText::new("Nenhuma porta serial").color(TEXT_DIM));
-                }
-                for p in ports {
-                    let txt = format!("{}  {}", p.name, p.desc);
-                    if ui.selectable_label(self.port.as_deref() == Some(&p.name), txt).clicked() {
-                        self.port = Some(p.name.clone());
-                    }
-                }
-            });
-            if busy {
-                ui.add(egui::Spinner::new());
-                if let Some(r) = &self.running {
-                    ui.label(RichText::new(&r.tag).color(TEXT_DIM));
-                }
-            }
-            if let Some((d, t)) = self.progress {
-                ui.add(egui::ProgressBar::new(if t > 0 { d as f32 / t as f32 } else { 0.0 }).desired_width(160.0).text(format!("{d}/{t} blocos")));
-            }
-        });
-    }
-
-    fn status_bar(&mut self, ui: &mut egui::Ui) {
-        ui.horizontal(|ui| {
-            let b = self.board();
-            ui.label(RichText::new(format!("{} · {}", b.name, b.chip)).color(TEXT_WHITE).small());
-            if let Some(d) = self.active_doc() {
-                let lang = match d.syntax {
-                    Syntax::Python => "Python",
-                    Syntax::C => "C",
-                    Syntax::Verilog => "Verilog",
-                    Syntax::Plain => "Texto",
-                };
-                ui.label(RichText::new(lang).color(TEXT_DIM).small());
-                let (l, c) = edit::line_col(&d.text, d.cursor.1);
-                ui.label(RichText::new(format!("Ln {l}, Col {c}")).color(TEXT_DIM).small());
-            }
-            ui.separator();
-            if let Some(bi) = &self.hid_info {
-                ui.label(RichText::new(format!("● PIC no bootloader HID (BootStart 0x{:04X})", bi.boot_start)).color(TERM_OK).small());
-            } else if self.det.hid.is_some() {
-                ui.label(RichText::new("● Bootloader HID detectado").color(TERM_INFO).small());
-            } else if let Some(d) = &self.det.msd_drive {
-                ui.label(RichText::new(format!("● Bootloader MSD em {d}")).color(TERM_INFO).small());
-            }
-            if self.hid_wait_until.is_some() {
-                ui.label(RichText::new("Aguardando o bootloader… resete o PIC").color(TERM_WARN).small());
-            }
-            if let Some(s) = &self.serial {
-                ui.label(RichText::new(format!("Serial {} @ {}", s.port, s.baud)).color(TERM_OK).small());
-            }
-            ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-                ui.label(RichText::new(format!("{} porta(s)", self.det.ports.len())).color(TEXT_MUTED).small());
-            });
-        });
-    }
-
-    // ───────────── Painel lateral ─────────────
-
-    fn sidebar(&mut self, ui: &mut egui::Ui) {
-        ui.label(RichText::new("PROJETO").color(TEXT_DIM).small().strong());
-        let dir = self.settings.project_dir.clone();
-        let mut open: Option<PathBuf> = None;
-        egui::ScrollArea::vertical().id_salt("side_scroll").auto_shrink([false, false]).show(ui, |ui| {
-            if let Some(dir) = &dir {
-                ui.label(RichText::new(dir.file_name().unwrap_or_default().to_string_lossy()).color(TEXT_WHITE).strong());
-                let refresh = match &self.tree_cache {
-                    Some((d, t, _)) => d != dir || t.elapsed() > Duration::from_secs(3),
-                    None => true,
-                };
-                if refresh {
-                    self.tree_cache = Some((dir.clone(), Instant::now(), build_tree(dir)));
-                }
-                let entries = self.tree_cache.as_ref().map(|c| c.2.clone()).unwrap_or_default();
-                let active = self.active_doc().and_then(|d| d.path.clone());
-                for e in entries {
-                    let name = e.path.file_name().unwrap_or_default().to_string_lossy().to_string();
-                    let indent = "    ".repeat(e.depth);
-                    if e.is_dir {
-                        ui.label(RichText::new(format!("{indent}▸ {name}")).color(TEXT_DIM));
-                    } else {
-                        let is_active = active.as_ref() == Some(&e.path);
-                        let r = ui.selectable_label(is_active, format!("{indent}  {name}"));
-                        if r.clicked() {
-                            open = Some(e.path.clone());
-                        }
-                    }
-                }
-            } else {
-                ui.label(RichText::new("Nenhum projeto aberto.").color(TEXT_DIM));
-            }
-            ui.add_space(10.0);
-            ui.label(RichText::new("SKETCHBOOK").color(TEXT_DIM).small().strong());
-            let root = paths::projects_root();
-            let mut projs: Vec<PathBuf> = std::fs::read_dir(&root)
-                .map(|rd| rd.flatten().map(|e| e.path()).filter(|p| p.is_dir()).collect())
-                .unwrap_or_default();
-            projs.sort();
-            for p in projs {
-                let name = p.file_name().unwrap_or_default().to_string_lossy().to_string();
-                let board = project::read_meta(&p).map(|m| boards::board(&m.placa).name).unwrap_or("");
-                let r = ui.selectable_label(dir.as_ref() == Some(&p), format!("📁 {name}")).on_hover_text(board);
-                if r.clicked() {
-                    if let Some(m) = project::read_meta(&p) {
-                        if !m.placa.is_empty() {
-                            self.settings.board_id = m.placa;
-                        }
-                    }
-                    self.settings.project_dir = Some(p.clone());
-                    self.tree_cache = None;
-                }
-            }
-            if ui.small_button("+ Novo projeto").clicked() {
-                self.open_wizard();
-            }
-        });
-        if let Some(p) = open {
-            self.open_path(&p);
-        }
-    }
-
-    // ───────────── Área central ─────────────
-
-    fn central(&mut self, ui: &mut egui::Ui) {
-        // Abas
-        egui::Frame::new().fill(BG_TABBAR).inner_margin(egui::Margin::symmetric(4, 2)).show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            egui::ScrollArea::horizontal().id_salt("tabs").show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    let mut close = None;
-                    let mut select = None;
-                    for (i, d) in self.docs.iter().enumerate() {
-                        let active = i == self.active;
-                        let title = format!("{}{}", d.title(), if d.dirty() { " •" } else { "" });
-                        let fill = if active { BG_EDITOR } else { BG_TABBAR };
-                        egui::Frame::new().fill(fill).inner_margin(egui::Margin::symmetric(8, 3)).show(ui, |ui| {
-                            ui.horizontal(|ui| {
-                                let col = if active { TEXT_WHITE } else { TEXT_DIM };
-                                let r = ui.add(egui::Label::new(RichText::new(title).color(col)).sense(egui::Sense::click()));
-                                if r.clicked() {
-                                    select = Some(i);
-                                }
-                                if r.middle_clicked() {
-                                    close = Some(i);
-                                }
-                                if ui.add(egui::Button::new(RichText::new("×").color(TEXT_DIM)).frame(false)).clicked() {
-                                    close = Some(i);
-                                }
-                            });
-                        });
-                        if active {
-                            let r = ui.min_rect();
-                            let _ = r;
-                        }
-                    }
-                    if let Some(i) = select {
-                        self.active = i;
-                        self.completion = None;
-                    }
-                    if let Some(i) = close {
-                        self.close_tab(i, false);
-                    }
-                });
-            });
-        });
-        if self.find_open {
-            self.find_bar(ui);
-        }
-        if self.docs.is_empty() {
-            self.welcome(ui);
-            return;
-        }
-        self.editor(ui);
-    }
-
-    fn welcome(&mut self, ui: &mut egui::Ui) {
-        ui.vertical_centered(|ui| {
-            ui.add_space(60.0);
-            ui.label(RichText::new("α").size(64.0).color(ACCENT));
-            ui.label(RichText::new("Alpha IDE").size(28.0).color(TEXT_WHITE));
-            ui.label(RichText::new("PIC18F4550 · Raspberry Pi Pico · ESP32 · Arduino UNO R4 · Tang Nano 9K").color(TEXT_DIM));
-            ui.add_space(20.0);
-            if ui.add(egui::Button::new(RichText::new("Novo projeto  (Ctrl+N)").color(TEXT_WHITE)).fill(ACCENT)).clicked() {
-                self.open_wizard();
-            }
-            if ui.button("Abrir arquivo  (Ctrl+O)").clicked() {
-                self.open_dialog();
-            }
-            if ui.button("Abrir pasta de projeto").clicked() {
-                self.open_folder_dialog();
-            }
-            ui.add_space(20.0);
-            if !self.settings.recents.is_empty() {
-                ui.label(RichText::new("Recentes").color(TEXT_DIM));
-                for r in self.settings.recents.clone().into_iter().take(8) {
-                    if ui.link(r.display().to_string()).clicked() {
-                        self.open_path(&r);
-                    }
-                }
-            }
-        });
-    }
-
-    fn find_bar(&mut self, ui: &mut egui::Ui) {
-        egui::Frame::new().fill(BG_TOOLBAR).inner_margin(egui::Margin::symmetric(8, 4)).show(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.label("Localizar");
-                let r = ui.add(TextEdit::singleline(&mut self.find_text).desired_width(200.0));
-                if self.find_focus {
-                    r.request_focus();
-                    self.find_focus = false;
-                }
-                if r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
-                    let back = ui.input(|i| i.modifiers.shift);
-                    self.find_next(!back);
-                    r.request_focus();
-                }
-                if ui.button("▲").on_hover_text("Anterior (Shift+Enter)").clicked() {
-                    self.find_next(false);
-                }
-                if ui.button("▼").on_hover_text("Próximo (Enter / F3)").clicked() {
-                    self.find_next(true);
-                }
-                ui.checkbox(&mut self.find_case, "Aa");
-                if let Some(d) = self.active_doc() {
-                    let n = edit::find_all(&d.text, &self.find_text, self.find_case).len();
-                    ui.label(RichText::new(format!("{n} resultado(s)")).color(TEXT_DIM));
-                }
-                ui.separator();
-                ui.label("Substituir");
-                ui.add(TextEdit::singleline(&mut self.replace_text).desired_width(160.0));
-                if ui.button("Substituir").clicked() {
-                    self.replace_one();
-                }
-                if ui.button("Todos").clicked() {
-                    self.replace_all();
-                }
-                if ui.button("×").clicked() || ui.input(|i| i.key_pressed(Key::Escape)) {
-                    self.find_open = false;
-                }
-            });
-        });
     }
 
     /// Teclas especiais do editor, tratadas antes do TextEdit as ver.
@@ -1869,249 +1381,6 @@ impl AlphaApp {
             TextEdit::store_state(ctx, id, state);
             self.docs[idx].error_line = None;
         }
-    }
-
-    fn editor(&mut self, ui: &mut egui::Ui) {
-        let idx = self.active.min(self.docs.len() - 1);
-        self.active = idx;
-        let ctx = ui.ctx().clone();
-        self.editor_keys(&ctx, idx);
-
-        let font = FontId::monospace(self.settings.font_size);
-        let row_h = ui.fonts_mut(|f| f.row_height(&font));
-        let d = &mut self.docs[idx];
-        let id = d.editor_id();
-
-        // Seleção/linha pedida de fora (busca, ir para linha, erro)
-        if let Some(line) = d.goto_line.take() {
-            let c = edit::line_to_char(&d.text, line);
-            d.set_sel = Some((c, c));
-        }
-        if let Some((s, e)) = d.set_sel.take() {
-            let mut st = TextEdit::load_state(&ctx, id).unwrap_or_default();
-            st.cursor.set_char_range(Some(CCursorRange::two(CCursor::new(s), CCursor::new(e))));
-            TextEdit::store_state(&ctx, id, st);
-            ctx.memory_mut(|m| m.request_focus(id));
-        }
-
-        let syntax = d.syntax;
-        let mut hl = d.hl.take();
-        let fsize = self.settings.font_size;
-        let mut layouter = |ui: &egui::Ui, buf: &dyn egui::TextBuffer, _wrap: f32| {
-            let text = buf.as_str();
-            let h = hash_str(text);
-            let job = match &hl {
-                Some((hh, fs, job)) if *hh == h && *fs == fsize => job.clone(),
-                _ => {
-                    let mut job = highlight::layout(text, syntax, font.clone());
-                    job.wrap.max_width = f32::INFINITY;
-                    hl = Some((h, fsize, job.clone()));
-                    job
-                }
-            };
-            ui.fonts_mut(|f| f.layout_job(job))
-        };
-
-        let lines = d.text.matches('\n').count() + 1;
-        let digits = lines.to_string().len().max(3);
-        let err_line = d.error_line;
-        let mut out_cursor = None;
-        let mut galley_info = None;
-        egui::ScrollArea::both().id_salt(("editor_scroll", d.uid)).auto_shrink([false, false]).show(ui, |ui| {
-            ui.horizontal_top(|ui| {
-                // Números de linha
-                let mut nums = String::with_capacity(lines * (digits + 1));
-                for n in 1..=lines {
-                    nums.push_str(&format!("{n:>digits$}\n"));
-                }
-                let mut job = LayoutJob::default();
-                job.append(&nums, 0.0, egui::TextFormat { font_id: font.clone(), color: TEXT_MUTED, ..Default::default() });
-                let (rect, _) = ui.allocate_exact_size(egui::vec2((digits as f32 + 1.5) * row_h * 0.6, lines as f32 * row_h + 4.0), egui::Sense::hover());
-                let galley = ui.fonts_mut(|f| f.layout_job(job));
-                ui.painter().galley(rect.min + egui::vec2(4.0, 2.0), galley, TEXT_MUTED);
-                if let Some(l) = err_line {
-                    let y = rect.min.y + 2.0 + (l.saturating_sub(1)) as f32 * row_h;
-                    ui.painter().rect_filled(egui::Rect::from_min_size(egui::pos2(rect.min.x, y), egui::vec2(3.0, row_h)), 0.0, TERM_ERR);
-                }
-                let output = TextEdit::multiline(&mut d.text)
-                    .id(id)
-                    .font(font.clone())
-                    .code_editor()
-                    .lock_focus(true)
-                    .frame(egui::Frame::NONE)
-                    .desired_width(f32::INFINITY)
-                    .desired_rows(40)
-                    .layouter(&mut layouter)
-                    .show(ui);
-                if let Some(l) = err_line {
-                    let y = output.galley_pos.y + (l.saturating_sub(1)) as f32 * row_h;
-                    let r = egui::Rect::from_min_size(egui::pos2(output.galley_pos.x, y), egui::vec2(output.response.rect.width(), row_h));
-                    ui.painter().rect_filled(r, 0.0, Color32::from_rgba_unmultiplied(255, 60, 60, 28));
-                }
-                if let Some(cr) = output.cursor_range {
-                    let [a, b] = cr.sorted_cursors();
-                    out_cursor = Some((a.index.0, b.index.0, cr.primary));
-                    let pos = output.galley.pos_from_cursor(cr.primary);
-                    galley_info = Some(output.galley_pos + pos.left_bottom().to_vec2());
-                }
-            });
-        });
-        d.hl = hl;
-        if let Some((a, b, _)) = out_cursor {
-            d.cursor = (a, b);
-        }
-        // Popup de completions
-        if let (Some(comp), Some(pos)) = (&self.completion, galley_info) {
-            let mut clicked = None;
-            egui::Area::new(egui::Id::unique("completion_popup")).fixed_pos(pos).order(egui::Order::Foreground).show(&ctx, |ui| {
-                egui::Frame::popup(ui.style()).fill(BG_MODAL).show(ui, |ui| {
-                    ui.set_max_width(420.0);
-                    for (i, (t, desc)) in comp.items.iter().enumerate().take(12) {
-                        let r = ui.selectable_label(i == comp.sel, RichText::new(format!("{t}   {desc}")).monospace().size(12.0));
-                        if r.clicked() {
-                            clicked = Some(i);
-                        }
-                    }
-                });
-            });
-            if let Some(i) = clicked {
-                if let Some(c) = &mut self.completion {
-                    c.sel = i;
-                }
-            }
-        }
-        if self.completion.is_some() && !ctx.memory(|m| m.has_focus(id)) {
-            self.completion = None;
-        }
-    }
-
-    // ───────────── Painel inferior ─────────────
-
-    fn bottom_panel(&mut self, ui: &mut egui::Ui) {
-        ui.horizontal(|ui| {
-            let tabs = [
-                (BottomTab::Terminal, "Terminal".to_string()),
-                (BottomTab::Errors, format!("Erros ({})", self.errors.len())),
-                (BottomTab::Serial, "Monitor serial".to_string()),
-                (BottomTab::Plotter, "Plotter".to_string()),
-                (BottomTab::Ai, "Assistente IA".to_string()),
-                (BottomTab::Cardputer, "Cardputer".to_string()),
-                (BottomTab::Log, "Log".to_string()),
-            ];
-            for (t, label) in tabs {
-                let sel = self.bottom_tab == t;
-                let txt = RichText::new(label).color(if sel { TEXT_WHITE } else { TEXT_DIM });
-                if ui.selectable_label(sel, txt).clicked() {
-                    self.bottom_tab = t;
-                }
-            }
-            ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-                if ui.small_button("Limpar").clicked() {
-                    match self.bottom_tab {
-                        BottomTab::Terminal => self.terminal.clear(),
-                        BottomTab::Errors => self.errors.clear(),
-                        BottomTab::Serial => self.serial_lines.clear(),
-                        BottomTab::Plotter => self.plotter.clear(),
-                        BottomTab::Ai => self.ai_history.clear(),
-                        BottomTab::Cardputer => self.cp.log.clear(),
-                        BottomTab::Log => self.log_entries.clear(),
-                    }
-                }
-            });
-        });
-        ui.separator();
-        match self.bottom_tab {
-            BottomTab::Terminal => {
-                let lines = std::mem::take(&mut self.terminal);
-                let mut jump = None;
-                log_view(ui, "term", &lines, &mut jump);
-                self.terminal = lines;
-                if let Some(t) = jump {
-                    self.jump_to_error(&t);
-                }
-            }
-            BottomTab::Errors => {
-                if self.errors.is_empty() {
-                    ui.label(RichText::new("Sem erros.").color(TEXT_DIM));
-                }
-                let lines = std::mem::take(&mut self.errors);
-                let mut jump = None;
-                log_view(ui, "errs", &lines, &mut jump);
-                self.errors = lines;
-                if let Some(t) = jump {
-                    self.jump_to_error(&t);
-                }
-            }
-            BottomTab::Serial => self.serial_tab(ui),
-            BottomTab::Plotter => self.plotter_tab(ui),
-            BottomTab::Ai => self.ai_tab(ui),
-            BottomTab::Cardputer => self.cardputer_tab(ui),
-            BottomTab::Log => self.log_tab(ui),
-        }
-    }
-
-    fn serial_tab(&mut self, ui: &mut egui::Ui) {
-        ui.horizontal(|ui| {
-            let connected = self.serial.is_some();
-            ui.label("Porta");
-            ui.label(RichText::new(self.port.clone().unwrap_or_else(|| "—".into())).color(TEXT_WHITE));
-            egui::ComboBox::from_id_salt("baud").selected_text(format!("{} baud", self.settings.serial_baud)).show_ui(ui, |ui| {
-                for b in BAUDS {
-                    ui.selectable_value(&mut self.settings.serial_baud, b, b.to_string());
-                }
-            });
-            if connected {
-                if ui.button("Desconectar").clicked() {
-                    self.serial = None;
-                    self.serial_lines.push("[desconectado]".into());
-                }
-            } else if ui.add(egui::Button::new(RichText::new("Conectar").color(TEXT_WHITE)).fill(ACCENT)).clicked() {
-                match &self.port {
-                    Some(p) => match SerialConn::open(p, self.settings.serial_baud) {
-                        Ok(s) => {
-                            self.serial_lines.push(format!("[conectado a {p} @ {}]", self.settings.serial_baud));
-                            self.serial = Some(s);
-                        }
-                        Err(e) => self.serial_lines.push(format!("[erro] {e}")),
-                    },
-                    None => self.serial_lines.push("[escolha uma porta na barra de ferramentas]".into()),
-                }
-            }
-            ui.checkbox(&mut self.serial_autoscroll, "Rolagem automática");
-            ui.checkbox(&mut self.serial_timestamps, "Hora");
-        });
-        let input_h = 28.0;
-        egui::ScrollArea::vertical()
-            .id_salt("serial_scroll")
-            .auto_shrink([false, false])
-            .max_height((ui.available_height() - input_h).max(40.0))
-            .stick_to_bottom(self.serial_autoscroll)
-            .show_rows(ui, 16.0, self.serial_lines.len(), |ui, range| {
-                for l in &self.serial_lines[range] {
-                    ui.label(RichText::new(l).monospace().color(TEXT_MAIN));
-                }
-            });
-        ui.horizontal(|ui| {
-            let r = ui.add(TextEdit::singleline(&mut self.serial_input).hint_text("Mensagem (Enter envia)").desired_width(ui.available_width() - 260.0));
-            let enter = r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
-            egui::ComboBox::from_id_salt("ending").selected_text(self.serial_ending.label()).show_ui(ui, |ui| {
-                for e in LineEnding::ALL {
-                    ui.selectable_value(&mut self.serial_ending, e, e.label());
-                }
-            });
-            if (ui.button("Enviar").clicked() || enter) && !self.serial_input.is_empty() {
-                if let Some(s) = &self.serial {
-                    let mut data = self.serial_input.clone().into_bytes();
-                    data.extend_from_slice(self.serial_ending.bytes());
-                    s.send(&data);
-                    self.serial_lines.push(format!("» {}", self.serial_input));
-                    self.serial_input.clear();
-                } else {
-                    self.serial_lines.push("[não conectado]".into());
-                }
-                r.request_focus();
-            }
-        });
     }
 
     // ───────────── Log da IDE, avisos e relatório ─────────────
@@ -2538,55 +1807,6 @@ impl AlphaApp {
         });
     }
 
-    fn ai_tab(&mut self, ui: &mut egui::Ui) {
-        let input_h = 34.0;
-        egui::ScrollArea::vertical()
-            .id_salt("ai_scroll")
-            .auto_shrink([false, false])
-            .max_height((ui.available_height() - input_h).max(40.0))
-            .stick_to_bottom(true)
-            .show(ui, |ui| {
-                if self.ai_history.is_empty() {
-                    ui.label(RichText::new(format!(
-                        "Assistente local via Ollama ({} em {}). Pergunte sobre o código aberto.",
-                        self.settings.ollama_model, self.settings.ollama_url
-                    ))
-                    .color(TEXT_DIM));
-                }
-                for m in &self.ai_history {
-                    let (who, col) = match m.role.as_str() {
-                        "user" => ("Você", TERM_INFO),
-                        "assistant" => ("IA", TERM_OK),
-                        _ => ("Erro", TERM_ERR),
-                    };
-                    ui.label(RichText::new(who).color(col).strong());
-                    ui.label(RichText::new(&m.content).color(TEXT_MAIN));
-                    ui.add_space(6.0);
-                }
-                if self.ai_rx.is_some() {
-                    ui.add(egui::Spinner::new());
-                }
-            });
-        ui.horizontal(|ui| {
-            let r = ui.add(TextEdit::singleline(&mut self.ai_input).hint_text("Pergunte algo (Enter envia)").desired_width(ui.available_width() - 200.0));
-            let enter = r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
-            ui.checkbox(&mut self.ai_with_file, "Incluir arquivo");
-            if (ui.button("Enviar").clicked() || enter) && !self.ai_input.trim().is_empty() && self.ai_rx.is_none() {
-                self.ai_history.push(ai::Msg { role: "user".into(), content: std::mem::take(&mut self.ai_input) });
-                let history: Vec<ai::Msg> = self.ai_history.iter().filter(|m| m.role != "erro").cloned().collect();
-                let ctxt = if self.ai_with_file {
-                    self.active_doc().map(|d| d.text.chars().take(12000).collect()).unwrap_or_default()
-                } else {
-                    String::new()
-                };
-                let (tx, rx) = unbounded();
-                ai::chat(self.settings.ollama_url.clone(), self.settings.ollama_model.clone(), history, ctxt, tx);
-                self.ai_rx = Some(rx);
-                r.request_focus();
-            }
-        });
-    }
-
     // ───────────── Janelas ─────────────
 
     fn windows(&mut self, ctx: &egui::Context) {
@@ -2772,10 +1992,11 @@ impl AlphaApp {
             }
         }
 
-        if let Some(c) = &self.confirm {
+        if let Some(c) = self.confirm.as_ref().filter(|c| !matches!(c, Confirm::DeleteProject(_))) {
             let msg = match c {
                 Confirm::CloseTab(i) => format!("{} tem alterações não salvas.", self.docs.get(*i).map(|d| d.title()).unwrap_or_default()),
                 Confirm::Quit => "Há arquivos com alterações não salvas.".into(),
+                Confirm::DeleteProject(_) => String::new(),
             };
             let mut choice = 0;
             egui::Modal::new(egui::Id::unique("confirm")).show(ctx, |ui| {
@@ -2965,31 +2186,6 @@ fn log_view(ui: &mut egui::Ui, id: &str, lines: &[Line], jump: &mut Option<Strin
     });
 }
 
-fn build_tree(dir: &Path) -> Vec<TreeEntry> {
-    fn walk(dir: &Path, depth: usize, out: &mut Vec<TreeEntry>) {
-        if depth > 4 || out.len() > 500 {
-            return;
-        }
-        let Ok(rd) = std::fs::read_dir(dir) else { return };
-        let mut items: Vec<PathBuf> = rd.flatten().map(|e| e.path()).collect();
-        items.sort_by(|a, b| (!a.is_dir(), a.file_name()).cmp(&(!b.is_dir(), b.file_name())));
-        for p in items {
-            let name = p.file_name().unwrap_or_default().to_string_lossy().to_string();
-            if name.starts_with('.') || name == "build" || name == "__pycache__" || name == "target" {
-                continue;
-            }
-            if p.is_dir() {
-                out.push(TreeEntry { depth, path: p.clone(), is_dir: true });
-                walk(&p, depth + 1, out);
-            } else {
-                out.push(TreeEntry { depth, path: p, is_dir: false });
-            }
-        }
-    }
-    let mut v = vec![];
-    walk(dir, 0, &mut v);
-    v
-}
 
 fn completions_for(text: &str, syntax: Syntax, prefix: &str) -> Vec<(String, String)> {
     let p = prefix.to_lowercase();

@@ -2,6 +2,7 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod app;
+mod look;
 
 fn main() -> eframe::Result<()> {
     // Log em arquivo, aba Log e relatório de falha (ver core/logging.rs).
@@ -19,7 +20,7 @@ fn main() -> eframe::Result<()> {
             // Abre maximizada (ocupa a tela, com barra de título); F11 alterna tela cheia.
             .with_maximized(true)
             .with_inner_size([1280.0, 800.0])
-            .with_min_inner_size([800.0, 500.0]),
+            .with_min_inner_size([800.0, 560.0]),
         ..Default::default()
     };
     let args: Vec<std::path::PathBuf> = std::env::args().skip(1).map(Into::into).collect();
