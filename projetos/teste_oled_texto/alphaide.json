@@ -1,6 +1,0 @@
-{
-  "nome": "teste_oled_texto",
-  "linguagem": "c",
-  "placa": "pic18f4550",
-  "bootloader": "mikroe_hid"
-}

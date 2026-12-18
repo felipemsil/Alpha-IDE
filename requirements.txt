@@ -1,7 +1,0 @@
-PyQt6>=6.5.0
-pyserial>=3.5
-black>=23.0
-pyflakes>=3.0
-mpremote>=0.7.0
-esptool>=4.7.0
-hidapi>=0.14.0

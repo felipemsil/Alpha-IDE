@@ -1,6 +1,0 @@
-{
-  "nome": "oled_lobo",
-  "linguagem": "c",
-  "placa": "pic18f4550",
-  "bootloader": "mikroe_hid"
-}
