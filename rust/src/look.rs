@@ -2,7 +2,8 @@
 //! estilo global (GLOBAL_QSS de core/theme.py) e pequenos widgets reutilizados.
 use alpha_ide::core::theme::*;
 use eframe::egui::{
-    self, Color32, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Rect, Response, RichText, Sense, Stroke, TextStyle, Vec2,
+    self, Color32, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Rect, Response,
+    RichText, Sense, Stroke, TextStyle, Vec2,
 };
 use std::sync::{Arc, LazyLock};
 
@@ -31,7 +32,9 @@ const GREEN_D: &str = "#2a6a2a";
 const GREEN_BG: &str = "#1a3a1a";
 
 fn doc(body: String) -> String {
-    format!(r#"<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 20 20">{body}</svg>"#)
+    format!(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 20 20">{body}</svg>"#
+    )
 }
 
 fn bg_rect() -> String {
@@ -131,7 +134,11 @@ struct IconSet {
 static ICONS: LazyLock<IconSet> = LazyLock::new(|| IconSet {
     svgs: vec![
         (Icon::NewFile, "bytes://alpha/new_file.svg", svg_new_file()),
-        (Icon::OpenFile, "bytes://alpha/open_file.svg", svg_open_file()),
+        (
+            Icon::OpenFile,
+            "bytes://alpha/open_file.svg",
+            svg_open_file(),
+        ),
         (Icon::Save, "bytes://alpha/save.svg", svg_save()),
         (Icon::Verify, "bytes://alpha/verify.svg", svg_verify()),
         (Icon::Upload, "bytes://alpha/upload.svg", svg_upload()),
@@ -164,19 +171,35 @@ pub fn install_fonts(ctx: &egui::Context) {
     let dir = std::env::var_os("WINDIR").map(|w| std::path::PathBuf::from(w).join("Fonts"));
     let load = |names: &[&str]| -> Option<(String, Vec<u8>)> {
         let dir = dir.as_ref()?;
-        names.iter().find_map(|n| std::fs::read(dir.join(n)).ok().map(|b| (n.to_string(), b)))
+        names
+            .iter()
+            .find_map(|n| std::fs::read(dir.join(n)).ok().map(|b| (n.to_string(), b)))
     };
     if let Some((name, bytes)) = load(&["segoeui.ttf"]) {
-        fonts.font_data.insert(name.clone(), Arc::new(FontData::from_owned(bytes)));
-        fonts.families.entry(FontFamily::Proportional).or_default().insert(0, name);
+        fonts
+            .font_data
+            .insert(name.clone(), Arc::new(FontData::from_owned(bytes)));
+        fonts
+            .families
+            .entry(FontFamily::Proportional)
+            .or_default()
+            .insert(0, name);
     }
     if let Some((name, bytes)) = load(&["CascadiaCode.ttf", "CascadiaMono.ttf", "consola.ttf"]) {
-        fonts.font_data.insert(name.clone(), Arc::new(FontData::from_owned(bytes)));
-        fonts.families.entry(FontFamily::Monospace).or_default().insert(0, name);
+        fonts
+            .font_data
+            .insert(name.clone(), Arc::new(FontData::from_owned(bytes)));
+        fonts
+            .families
+            .entry(FontFamily::Monospace)
+            .or_default()
+            .insert(0, name);
     }
     // Emojis da barra de status e da tela inicial (🫐 ⚡ 🐍 📂…), depois das do egui.
     if let Some((name, bytes)) = load(&["seguiemj.ttf", "seguisym.ttf"]) {
-        fonts.font_data.insert(name.clone(), Arc::new(FontData::from_owned(bytes)));
+        fonts
+            .font_data
+            .insert(name.clone(), Arc::new(FontData::from_owned(bytes)));
         for fam in [FontFamily::Proportional, FontFamily::Monospace] {
             fonts.families.entry(fam).or_default().push(name.clone());
         }
@@ -184,10 +207,18 @@ pub fn install_fonts(ctx: &egui::Context) {
     // Família "bold" (títulos em negrito: "Alpha IDE", "+ Novo Projeto").
     let mut bold = vec![];
     if let Some((name, bytes)) = load(&["segoeuib.ttf"]) {
-        fonts.font_data.insert(name.clone(), Arc::new(FontData::from_owned(bytes)));
+        fonts
+            .font_data
+            .insert(name.clone(), Arc::new(FontData::from_owned(bytes)));
         bold.push(name);
     }
-    bold.extend(fonts.families.get(&FontFamily::Proportional).cloned().unwrap_or_default());
+    bold.extend(
+        fonts
+            .families
+            .get(&FontFamily::Proportional)
+            .cloned()
+            .unwrap_or_default(),
+    );
     fonts.families.insert(FontFamily::Name("bold".into()), bold);
     ctx.set_fonts(fonts);
 }
@@ -230,8 +261,18 @@ pub fn apply_style(ctx: &egui::Context) {
         v.window_stroke = Stroke::new(1.0, MENU_BORDER);
         v.window_corner_radius = CornerRadius::same(4);
         v.menu_corner_radius = CornerRadius::same(4);
-        v.window_shadow = egui::epaint::Shadow { offset: [0, 4], blur: 12, spread: 0, color: Color32::from_black_alpha(120) };
-        v.popup_shadow = egui::epaint::Shadow { offset: [0, 3], blur: 8, spread: 0, color: Color32::from_black_alpha(110) };
+        v.window_shadow = egui::epaint::Shadow {
+            offset: [0, 4],
+            blur: 12,
+            spread: 0,
+            color: Color32::from_black_alpha(120),
+        };
+        v.popup_shadow = egui::epaint::Shadow {
+            offset: [0, 3],
+            blur: 8,
+            spread: 0,
+            color: Color32::from_black_alpha(110),
+        };
         v.extreme_bg_color = hex(0x111111);
         v.text_edit_bg_color = Some(hex(0x111111));
         v.faint_bg_color = BG_TOOLBAR;
@@ -303,35 +344,7 @@ pub fn menu_item(ui: &mut egui::Ui, text: &str, shortcut: &str) -> Response {
     ui.add(b)
 }
 
-/// Item desativado (como `setEnabled(False)`), com explicação no tooltip.
-pub fn menu_item_off(ui: &mut egui::Ui, text: &str, shortcut: &str, why: &str) {
-    let mut b = egui::Button::new(RichText::new(text).size(12.0));
-    if !shortcut.is_empty() {
-        b = b.shortcut_text(RichText::new(shortcut).size(12.0));
-    }
-    ui.add_enabled(false, b).on_disabled_hover_text(why);
-}
-
 // ───────────────────────────── Widgets pequenos ─────────────────────────────
-
-/// Botão só com ícone da barra de ferramentas (ToolbarButton: 28×28, ícone 18).
-pub fn tool_button(ui: &mut egui::Ui, i: Icon, tip: &str, checked: bool) -> Response {
-    let (rect, resp) = ui.allocate_exact_size(egui::vec2(28.0, 28.0), Sense::click());
-    let bg = if resp.is_pointer_button_down_on() {
-        Some(hex(0x333333))
-    } else if checked {
-        Some(hex(0x243329))
-    } else if resp.hovered() {
-        Some(HOVER_BG)
-    } else {
-        None
-    };
-    if let Some(c) = bg {
-        ui.painter().rect_filled(rect, 4.0, c);
-    }
-    paint_icon(ui, i, Rect::from_center_size(rect.center(), Vec2::splat(18.0)));
-    resp.on_hover_text(tip)
-}
 
 /// Botão pequeno de ícone (QToolButton 26×26, ícone 16) do Sketchbook e do Assistente.
 pub fn small_icon_button(ui: &mut egui::Ui, i: Icon, tip: &str) -> Response {
@@ -341,34 +354,64 @@ pub fn small_icon_button(ui: &mut egui::Ui, i: Icon, tip: &str) -> Response {
     } else if resp.hovered() {
         ui.painter().rect_filled(rect, 4.0, hex(0x333333));
     }
-    paint_icon(ui, i, Rect::from_center_size(rect.center(), Vec2::splat(16.0)));
+    paint_icon(
+        ui,
+        i,
+        Rect::from_center_size(rect.center(), Vec2::splat(16.0)),
+    );
     resp.on_hover_text(tip)
-}
-
-/// Separador vertical da barra de ferramentas (VLine 1×18 #2d2d2d, margem 0 4px).
-pub fn vsep(ui: &mut egui::Ui, h: f32, color: Color32) {
-    let (rect, _) = ui.allocate_exact_size(egui::vec2(9.0, h), Sense::hover());
-    ui.painter().vline(rect.center().x, rect.y_range(), Stroke::new(1.0, color));
 }
 
 /// Botão com cores próprias (fundo, texto, hover), sem borda — usado nos
 /// botões coloridos do monitor serial e da tela inicial.
-pub fn color_button(ui: &mut egui::Ui, text: &str, font: FontId, color: Color32, size: Vec2, fill: Color32, hover: Color32, radius: f32, stroke: Stroke) -> Response {
+pub fn color_button(
+    ui: &mut egui::Ui,
+    text: &str,
+    font: FontId,
+    color: Color32,
+    size: Vec2,
+    fill: Color32,
+    hover: Color32,
+    radius: f32,
+    stroke: Stroke,
+) -> Response {
     let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
     let f = if resp.hovered() { hover } else { fill };
-    ui.painter().rect(rect, radius, f, stroke, egui::StrokeKind::Inside);
+    ui.painter()
+        .rect(rect, radius, f, stroke, egui::StrokeKind::Inside);
     let galley = ui.painter().layout_no_wrap(text.to_string(), font, color);
-    ui.painter().galley(rect.center() - galley.size() / 2.0, galley, color);
+    ui.painter()
+        .galley(rect.center() - galley.size() / 2.0, galley, color);
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
 /// Aba de texto com sublinhado vermelho (abas do painel inferior e da lateral).
-pub fn underline_tab(ui: &mut egui::Ui, text: &str, active: bool, height: f32, pad: f32, size: f32, on: Color32, off: Color32, line: Color32, line_w: f32) -> Response {
+pub fn underline_tab(
+    ui: &mut egui::Ui,
+    text: &str,
+    active: bool,
+    height: f32,
+    pad: f32,
+    size: f32,
+    on: Color32,
+    off: Color32,
+    line: Color32,
+    line_w: f32,
+) -> Response {
     let font = FontId::proportional(size);
-    let galley = ui.painter().layout_no_wrap(text.to_string(), font, Color32::WHITE);
-    let (rect, resp) = ui.allocate_exact_size(egui::vec2(galley.size().x + pad * 2.0, height), Sense::click());
+    let galley = ui
+        .painter()
+        .layout_no_wrap(text.to_string(), font, Color32::WHITE);
+    let (rect, resp) = ui.allocate_exact_size(
+        egui::vec2(galley.size().x + pad * 2.0, height),
+        Sense::click(),
+    );
     let color = if active || resp.hovered() { on } else { off };
-    ui.painter().galley(egui::pos2(rect.min.x + pad, rect.center().y - galley.size().y / 2.0), galley, color);
+    ui.painter().galley(
+        egui::pos2(rect.min.x + pad, rect.center().y - galley.size().y / 2.0),
+        galley,
+        color,
+    );
     if active {
         let r = Rect::from_min_max(egui::pos2(rect.min.x, rect.max.y - line_w), rect.max);
         ui.painter().rect_filled(r, 0.0, line);
@@ -378,19 +421,32 @@ pub fn underline_tab(ui: &mut egui::Ui, text: &str, active: bool, height: f32, p
 
 /// Linha horizontal de 1px na borda de baixo (ou de cima) de um retângulo.
 pub fn hline_at(painter: &egui::Painter, rect: Rect, bottom: bool, color: Color32) {
-    let y = if bottom { rect.max.y - 0.5 } else { rect.min.y + 0.5 };
+    let y = if bottom {
+        rect.max.y - 0.5
+    } else {
+        rect.min.y + 0.5
+    };
     painter.hline(rect.x_range(), y, Stroke::new(1.0, color));
 }
 
 /// Linha vertical de 1px na borda direita (ou esquerda) de um retângulo.
 pub fn vline_at(painter: &egui::Painter, rect: Rect, right: bool, color: Color32) {
-    let x = if right { rect.max.x - 0.5 } else { rect.min.x + 0.5 };
+    let x = if right {
+        rect.max.x - 0.5
+    } else {
+        rect.min.x + 0.5
+    };
     painter.vline(x, rect.y_range(), Stroke::new(1.0, color));
 }
 
 /// Texto encurtado com reticências para caber na largura.
 pub fn elide(ui: &egui::Ui, text: &str, font: &FontId, width: f32) -> String {
-    let w = |s: &str| ui.painter().layout_no_wrap(s.to_string(), font.clone(), Color32::WHITE).size().x;
+    let w = |s: &str| {
+        ui.painter()
+            .layout_no_wrap(s.to_string(), font.clone(), Color32::WHITE)
+            .size()
+            .x
+    };
     if w(text) <= width {
         return text.to_string();
     }

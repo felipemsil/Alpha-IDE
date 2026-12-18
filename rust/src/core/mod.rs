@@ -1,10 +1,13 @@
 pub mod ai;
+pub mod boardmgr;
 pub mod boards;
 pub mod cardputer;
 pub mod detect;
+pub mod devfs;
 pub mod edit;
 pub mod fpga;
 pub mod highlight;
+pub mod interactive;
 pub mod libraries;
 pub mod logging;
 pub mod mikroe;

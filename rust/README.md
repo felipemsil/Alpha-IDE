@@ -37,7 +37,7 @@ cargo test --lib
   indentação automática, pares automáticos, Ctrl+D, Ctrl+/, Tab/Shift+Tab,
   snippets (Tab) e completar (Ctrl+Espaço), localizar/substituir, ir para linha.
 - Projetos: assistente de novo projeto (alphaide.json, modelos por placa),
-  árvore do projeto, sketchbook, recentes, reabre os arquivos da última sessão.
+  árvore do projeto, recentes, reabre os arquivos da última sessão.
 - **PIC18F4550**: compilação com XC8 (mesmas flags da versão Python,
   BootStart lido do bootloader), gravação pelo bootloader HID mikroE
   (INFO → BOOT → SYNC, mesma validação do .hex antes de apagar qualquer
@@ -52,11 +52,33 @@ cargo test --lib
   verificação das ferramentas instaladas, git somente leitura.
 - Assistente de IA local via Ollama.
 
-## O que ainda falta em relação à versão PyQt6
+## Interface (mesmo layout do PneumaCAD)
 
-- Depurador, REPL interativo e gerenciador de arquivos da placa.
-- Sugestões de código da IA enquanto digita (só o chat foi portado).
-- Instalação de biblioteca a partir de .zip.
+- **Cabeçalho**: ☰ com todos os menus (Arquivo, Editar, Debug, Ferramentas, Git),
+  a aba **Início** e uma aba para cada projeto aberto, como num navegador
+  (o "+" cria um projeto, o × ou o botão do meio fecha). Ctrl+B volta ao Início.
+- **Faixa de ferramentas** em quatro grupos: Código, Placa, Depurar e Ferramentas,
+  com Exemplos e Bibliotecas à direita.
+- **Barra de baixo**: placa (clique troca), conexão/porta, mensagens, local do
+  projeto (clique abre a pasta), IA ao digitar, linguagem e Ln/Col.
+- No Início não aparecem a faixa, a barra de baixo nem o painel do terminal.
+
+## Abas de baixo
+
+- **Shell**: Python interativo do computador (Enter executa, ↑↓ histórico, Ctrl+L limpa).
+- **Debugger**: pdb no arquivo .py aberto. F6 inicia/para, F10 próximo, F11 entra,
+  Shift+F11 sai, F5 continua; a linha atual fica marcada no editor e as variáveis aparecem ao lado.
+- **DISPOSITIVO**: arquivos da placa MicroPython (enviar, baixar, apagar, criar pasta).
+  Só aparece com placa MicroPython.
+- **IA ao digitar**: sugestão em cinza enquanto digita (Tab aceita, Esc descarta,
+  Ctrl+Shift+Espaço pede na hora). Usa o Ollama local; se ele não responder, a IDE
+  avisa na barra de baixo e espera um minuto antes de tentar de novo.
+- **Gerenciador de Placas** (Ctrl+Shift+B) e **Bibliotecas** para PIC18, Arduino/ESP32
+  (arduino-cli) e MicroPython, inclusive instalar de um .zip ou de uma pasta.
+
+## O que ainda falta
+
+- Atualização automática: falta definir o repositório de onde baixar as versões.
 
 ## Aba Cardputer (USB-C)
 

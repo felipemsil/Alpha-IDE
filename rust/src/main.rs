@@ -28,7 +28,11 @@ fn main() -> eframe::Result<()> {
         ..Default::default()
     };
     let args: Vec<std::path::PathBuf> = std::env::args().skip(1).map(Into::into).collect();
-    let r = eframe::run_native("Alpha IDE", options, Box::new(move |cc| Ok(Box::new(app::AlphaApp::new(cc, args)))));
+    let r = eframe::run_native(
+        "Alpha IDE",
+        options,
+        Box::new(move |cc| Ok(Box::new(app::AlphaApp::new(cc, args)))),
+    );
     match &r {
         Ok(()) => log::info!(target: "alpha_ide", "Alpha IDE fechada"),
         Err(e) => log::error!(target: "alpha_ide", "A janela não abriu: {e}"),

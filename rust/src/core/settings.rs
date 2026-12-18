@@ -17,6 +17,8 @@ pub struct Settings {
     pub ollama_url: String,
     pub ollama_model: String,
     pub ai_enabled: bool,
+    /// Sugestões da IA enquanto digita (texto cinza; Tab aceita).
+    pub ai_inline: bool,
     pub fpga_flash: bool,
     pub autosave: bool,
     /// Procurar versões novas ao abrir (só na cópia instalada no Windows).
@@ -39,6 +41,7 @@ impl Default for Settings {
             ollama_url: "http://127.0.0.1:11434".into(),
             ollama_model: "qwen2.5-coder:7b".into(),
             ai_enabled: true,
+            ai_inline: true,
             fpga_flash: false,
             autosave: false,
             auto_update: true,
@@ -53,8 +56,10 @@ fn file() -> PathBuf {
 
 impl Settings {
     pub fn load() -> Settings {
-        let mut s: Settings =
-            std::fs::read_to_string(file()).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
+        let mut s: Settings = std::fs::read_to_string(file())
+            .ok()
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_default();
         // Versões anteriores usavam 14 px; o editor PyQt6 usa 12 pt (16 px).
         if s.font_size == 14.0 {
             s.font_size = 16.0;
