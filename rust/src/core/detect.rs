@@ -20,6 +20,8 @@ pub struct DetectState {
     pub hid: Option<(u16, u16, String)>,
     /// Drive do bootloader MSD do PIC (ex.: "E:").
     pub msd_drive: Option<String>,
+    /// Pico em modo BOOTSEL (drive RPI-RP2 ou RP2350): (drive, id da placa).
+    pub uf2_drive: Option<(String, &'static str)>,
 }
 
 pub fn scan_ports() -> Vec<PortInfo> {
@@ -43,8 +45,24 @@ pub fn scan_ports() -> Vec<PortInfo> {
     v
 }
 
-#[cfg(windows)]
+/// Drive do bootloader do PIC (rótulos de PIC_MSD_LABELS).
 pub fn scan_msd() -> Option<String> {
+    scan_drives().into_iter().find(|(_, l)| boards::PIC_MSD_LABELS.contains(&l.as_str())).map(|(d, _)| d)
+}
+
+/// Drive de um Pico em modo BOOTSEL.
+pub fn scan_uf2() -> Option<(String, &'static str)> {
+    scan_drives().into_iter().find_map(|(d, l)| match l.as_str() {
+        "RPI-RP2" => Some((d, "rpi_pico")),
+        "RP2350" => Some((d, "rpi_pico2")),
+        _ => None,
+    })
+}
+
+/// Drives removíveis com o rótulo do volume em maiúsculas.
+#[cfg(windows)]
+fn scan_drives() -> Vec<(String, String)> {
+    let mut out = vec![];
     use windows_sys::Win32::Storage::FileSystem::{GetDriveTypeW, GetLogicalDrives, GetVolumeInformationW};
     let mask = unsafe { GetLogicalDrives() };
     for i in 0..26u32 {
@@ -69,16 +87,24 @@ pub fn scan_msd() -> Option<String> {
         }
         let len = name.iter().position(|c| *c == 0).unwrap_or(0);
         let label = String::from_utf16_lossy(&name[..len]).to_uppercase();
-        if boards::PIC_MSD_LABELS.contains(&label.as_str()) {
-            return Some(format!("{letter}:"));
-        }
+        out.push((format!("{letter}:"), label));
     }
-    None
+    out
 }
 
+/// Linux/macOS: pastas de montagem com o nome do volume.
 #[cfg(not(windows))]
-pub fn scan_msd() -> Option<String> {
-    None
+fn scan_drives() -> Vec<(String, String)> {
+    let user = std::env::var("USER").unwrap_or_default();
+    let mut out = vec![];
+    for base in [format!("/media/{user}"), format!("/run/media/{user}"), "/Volumes".into()] {
+        if let Ok(rd) = std::fs::read_dir(&base) {
+            for e in rd.flatten() {
+                out.push((e.path().display().to_string(), e.file_name().to_string_lossy().to_uppercase()));
+            }
+        }
+    }
+    out
 }
 
 /// Thread de detecção: HID a cada 500 ms, serial e MSD a cada 2 s.
@@ -99,6 +125,7 @@ pub fn start() -> Receiver<DetectState> {
                 last_slow = Instant::now();
                 new.ports = scan_ports();
                 new.msd_drive = scan_msd();
+                new.uf2_drive = scan_uf2();
             }
             if new != st || first {
                 first = false;

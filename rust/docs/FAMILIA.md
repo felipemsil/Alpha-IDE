@@ -6,9 +6,11 @@ instalador só para o usuário e atualização pelo GitHub Releases.
 
 ## O formato .alf
 
-Cada projeto é uma pasta com um arquivo `NomeDoProjeto.alf` (JSON pequeno) ao lado do
-código. O .alf guarda a placa, a linguagem, o arquivo principal e a data. Dois cliques
-num .alf abrem o projeto. Projetos antigos sem .alf ganham um na primeira vez que abrem.
+Cada projeto é uma pasta `NomeDoProjeto.alf/`. Dentro dela ficam o código (.c, .py, .ino),
+o `projeto.json` (placa, linguagem, arquivo principal, data) e a pasta `build/`, onde vão os
+.hex e .bin gerados, incluindo o .bin do Cardputer. No Windows a pasta mostra o ícone do .alf.
+A placa pode ser `auto`: o projeto usa a placa que estiver conectada. Projetos antigos
+(pasta com um arquivo .alf ao lado do código) são convertidos na primeira vez que abrem.
 
 Há dois ícones prontos em `assets/`:
 

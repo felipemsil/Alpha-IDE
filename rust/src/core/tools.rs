@@ -73,6 +73,12 @@ pub fn fix_sketch_folder(file: &Path) -> std::io::Result<PathBuf> {
     Ok(dest)
 }
 
+/// Pasta onde o arduino-cli deixa o .bin/.hex: `build/` dentro do projeto .alf.
+fn arduino_out(file: &Path) -> String {
+    let dir = super::project::meta_for_file(file).map(|(d, _)| d).unwrap_or_else(|| file.parent().unwrap_or(Path::new(".")).to_path_buf());
+    s(&super::project::build_dir(&dir))
+}
+
 /// Ctrl+R
 pub fn verify(c: &Ctx) -> Plan {
     let file = c.file;
@@ -95,8 +101,8 @@ pub fn verify(c: &Ctx) -> Plan {
             }
             let dir = file.parent().unwrap();
             Plan::Steps {
-                steps: vec![Step::new(s(&cli), vec!["compile".into(), "--fqbn".into(), boards::fqbn_for(c.board).into(), s(dir)])],
-                ok_msg: "Compilação concluída sem erros.".into(),
+                steps: vec![Step::new(s(&cli), vec!["compile".into(), "--fqbn".into(), boards::fqbn_for(c.board).into(), "--output-dir".into(), arduino_out(file), s(dir)])],
+                ok_msg: format!("Compilação concluída sem erros. Arquivos gerados em {}", arduino_out(file)),
                 tag: "arduino-cli".into(),
             }
         }
@@ -242,10 +248,11 @@ pub fn run(c: &Ctx) -> Plan {
             };
             let dir = s(file.parent().unwrap());
             let fqbn = boards::fqbn_for(c.board).to_string();
+            let out = arduino_out(file);
             Plan::Steps {
                 steps: vec![
-                    Step::new(s(&cli), vec!["compile".into(), "--fqbn".into(), fqbn.clone(), dir.clone()]),
-                    Step::new(s(&cli), vec!["upload".into(), "--fqbn".into(), fqbn, "--port".into(), port.into(), dir]).timeout(300),
+                    Step::new(s(&cli), vec!["compile".into(), "--fqbn".into(), fqbn.clone(), "--output-dir".into(), out.clone(), dir.clone()]),
+                    Step::new(s(&cli), vec!["upload".into(), "--fqbn".into(), fqbn, "--port".into(), port.into(), "--input-dir".into(), out, dir]).timeout(300),
                 ],
                 ok_msg: "✓ Upload concluído.".into(),
                 tag: "arduino-cli".into(),

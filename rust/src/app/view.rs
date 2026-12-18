@@ -91,7 +91,7 @@ fn scan_sketchbook() -> Vec<SketchItem> {
     dirs.truncate(50);
     dirs.into_iter()
         .map(|(t, p)| {
-            let name = p.file_name().unwrap_or_default().to_string_lossy().to_string();
+            let name = project::display_name(&p);
             let (mut board, mut lang) = (String::new(), String::new());
             if let Some(m) = project::read_meta(&p) {
                 board = board_short(&m.placa);
@@ -116,6 +116,7 @@ fn scan_sketchbook() -> Vec<SketchItem> {
 fn board_short(id: &str) -> String {
     match id {
         "" => String::new(),
+        "auto" => "Auto".into(),
         "rpi_pico" => "Pico".into(),
         "rpi_pico2" => "Pico 2".into(),
         "pic18f4550" => "PIC18".into(),
@@ -297,6 +298,10 @@ impl AlphaApp {
     // ───────────────────────────── Estrutura da janela ─────────────────────────────
 
     pub(super) fn layout(&mut self, ui: &mut egui::Ui) {
+        // Tela de início (galeria): sem menus, barra de ferramentas e painel de baixo, como no
+        // PneumaCAD e no EletroSim. Os menus ficam no botão ☰ da galeria.
+        let start = self.docs.is_empty() || self.gallery_open;
+        if !start {
         egui::Panel::top("menubar").exact_size(30.0).show_separator_line(false).frame(egui::Frame::new().fill(BG_STATUSBAR)).show(ui, |ui| {
             look::hline_at(ui.painter(), ui.max_rect(), true, BORDER);
             self.menu_bar(ui);
@@ -305,6 +310,7 @@ impl AlphaApp {
             look::hline_at(ui.painter(), ui.max_rect(), true, BORDER);
             self.toolbar(ui);
         });
+        }
         if self.update_banner_visible() {
             egui::Panel::top("atualizacao").exact_size(34.0).show_separator_line(false).frame(egui::Frame::new().fill(hex(0x1d1212))).show(ui, |ui| {
                 look::hline_at(ui.painter(), ui.max_rect(), true, hex(0x3a1c1c));
@@ -315,7 +321,7 @@ impl AlphaApp {
             look::hline_at(ui.painter(), ui.max_rect(), false, hex(0x1e1e1e));
             self.status_bar(ui);
         });
-        if self.show_bottom {
+        if self.show_bottom && !start {
             egui::Panel::bottom("bottom")
                 .resizable(true)
                 .default_size(200.0)
@@ -424,6 +430,10 @@ impl AlphaApp {
         if look::menu_item(ui, "Novo arquivo no projeto...", "").clicked() {
             self.new_file_open = true;
             self.new_file_name.clear();
+            ui.close();
+        }
+        if look::menu_item(ui, "Abrir projeto .alf...", "Ctrl+Shift+O").clicked() {
+            self.open_project_dialog();
             ui.close();
         }
         if look::menu_item(ui, "Abrir arquivo...", "Ctrl+O").clicked() {
@@ -755,7 +765,7 @@ impl AlphaApp {
             resp.context_menu(|ui| self.port_menu(ui));
             look::vsep(ui, 12.0, BORDER);
             // Conexão
-            let connected = self.port.as_ref().is_some_and(|p| self.det.ports.iter().any(|x| &x.name == p));
+            let connected = self.board_connected();
             let (t, c) = if connected { ("Conectado", TEXT_66) } else { ("Desconectado", hex(0x664444)) };
             let mut tip = match &self.port {
                 Some(p) => format!("Porta: {p} (clique para trocar)"),
@@ -767,6 +777,8 @@ impl AlphaApp {
                 tip.push_str("\nBootloader HID detectado");
             } else if let Some(d) = &self.det.msd_drive {
                 tip.push_str(&format!("\nBootloader MSD em {d}"));
+            } else if let Some((d, _)) = &self.det.uf2_drive {
+                tip.push_str(&format!("\nPico em modo BOOTSEL ({d})"));
             }
             if let Some(s) = &self.serial {
                 tip.push_str(&format!("\nSerial {} @ {}", s.port, s.baud));
@@ -819,19 +831,8 @@ impl AlphaApp {
     // ───────────────────────────── Projetos ─────────────────────────────
 
     fn open_project(&mut self, it: &SketchItem) {
-        self.sketch_sel = Some(it.path.clone());
-        // Projeto antigo (só alphaide.json) ganha o .alf ao ser aberto.
-        project::ensure_alf(&it.path);
-        if let Some(m) = project::read_meta(&it.path) {
-            if !m.placa.is_empty() && boards::BOARDS.iter().any(|b| b.id == m.placa) {
-                self.settings.board_id = m.placa;
-            }
-        }
-        self.settings.project_dir = Some(it.path.clone());
-        match &it.main {
-            Some(f) => self.open_path(&f.clone()),
-            None => self.log(format!("Nenhum arquivo .c, .py ou .ino em {}", it.path.display()), Kind::Warn),
-        }
+        let p = it.path.clone();
+        self.open_alf(&p);
     }
 
     // ───────────────────────────── Área central ─────────────────────────────
@@ -885,6 +886,7 @@ impl AlphaApp {
             // Cabeçalho: logo, título, busca e "Abrir arquivo…"
             ui.allocate_ui_with_layout(vec2(ui.available_width(), 44.0), Layout::left_to_right(Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 14.0;
+                self.start_menu(ui);
                 ui.add(egui::Image::new(&logo).fit_to_exact_size(vec2(40.0, 40.0)));
                 ui.label(RichText::new("Seus projetos").font(look::bold(24.0)).color(hex(0xeeeeee)));
                 if !self.docs.is_empty() {
@@ -901,8 +903,18 @@ impl AlphaApp {
                             .corner_radius(8.0)
                             .min_size(vec2(0.0, 36.0)),
                     );
-                    if b.on_hover_text("Projetos .alf e arquivos de código (Ctrl+O)").clicked() {
+                    if b.on_hover_text("Arquivos de código soltos (Ctrl+O)").clicked() {
                         self.open_dialog();
+                    }
+                    let b = ui.add(
+                        egui::Button::new(RichText::new("Abrir projeto…").size(13.0).color(TEXT_DD))
+                            .fill(hex(0x1e1e1e))
+                            .stroke(Stroke::new(1.0, hex(0x333333)))
+                            .corner_radius(8.0)
+                            .min_size(vec2(0.0, 36.0)),
+                    );
+                    if b.on_hover_text("Uma pasta .alf de outro lugar (Ctrl+Shift+O)").clicked() {
+                        self.open_project_dialog();
                     }
                     egui::Frame::new().fill(hex(0x161616)).stroke(Stroke::new(1.0, hex(0x333333))).corner_radius(8.0).inner_margin(egui::Margin::symmetric(10, 8)).show(ui, |ui| {
                         ui.set_width(278.0);
@@ -981,7 +993,7 @@ impl AlphaApp {
         match action {
             Some((0, it)) => open = Some(it),
             Some((1, it)) => {
-                let dest = it.path.with_file_name(format!("{}_copia", it.name));
+                let dest = it.path.with_file_name(format!("{}_copia.alf", it.name));
                 match copy_dir(&it.path, &dest) {
                     Ok(_) => self.log(format!("Pasta duplicada: {}", dest.display()), Kind::Ok),
                     Err(e) => self.log(format!("Não consegui duplicar {}: {e}", it.name), Kind::Err),
@@ -1000,6 +1012,38 @@ impl AlphaApp {
             self.gallery_open = false;
             self.open_project(&it);
         }
+    }
+
+    /// Botão ☰ da tela de início: os menus que a tela de início esconde.
+    fn start_menu(&mut self, ui: &mut egui::Ui) {
+        let (r, resp) = ui.allocate_exact_size(vec2(32.0, 32.0), Sense::click());
+        let hover = resp.hovered();
+        if hover {
+            ui.painter().rect_filled(r, 6.0, hex(0x232323));
+        }
+        for dy in [-6.0, 0.0, 6.0] {
+            let y = r.center().y + dy;
+            ui.painter().line_segment([pos2(r.center().x - 8.0, y), pos2(r.center().x + 8.0, y)], Stroke::new(1.8, if hover { TEXT_DD } else { TEXT_99 }));
+        }
+        let resp = resp.on_hover_text("Menu");
+        egui::Popup::menu(&resp).show(|ui| {
+            look::menu_style(ui);
+            ui.set_min_width(220.0);
+            ui.menu_button(RichText::new("Arquivo").size(12.0), |ui| {
+                look::menu_style(ui);
+                self.menu_arquivo(ui);
+            });
+            ui.menu_button(RichText::new("Ferramentas").size(12.0), |ui| {
+                look::menu_style(ui);
+                self.menu_ferramentas(ui);
+            });
+            ui.separator();
+            if look::menu_item(ui, "Procurar atualizações", "").clicked() {
+                let ctx = ui.ctx().clone();
+                self.check_updates(&ctx);
+                ui.close();
+            }
+        });
     }
 
     /// Abre o terminal do sistema na pasta do projeto atual (antes ficava no rodapé do Sketchbook).

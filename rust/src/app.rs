@@ -148,6 +148,8 @@ pub struct AlphaApp {
     gallery_open: bool,
     // Placas
     detect_rx: Receiver<DetectState>,
+    /// Placa gravada no projeto aberto ("auto" = a que for conectada; vazio = sem projeto).
+    project_board: String,
     det: DetectState,
     port: Option<String>,
     // PIC HID
@@ -254,6 +256,7 @@ impl AlphaApp {
             show_bottom: true,
             gallery_open: false,
             detect_rx: detect::start(),
+            project_board: String::new(),
             det: DetectState::default(),
             port: None,
             hid: None,
@@ -580,26 +583,54 @@ impl AlphaApp {
     // ───────────── Placas ─────────────
 
     fn on_detect(&mut self, st: DetectState) {
+        let mut connected: Option<(&'static str, String)> = None;
         if st.hid.is_some() && self.det.hid.is_none() {
             let (v, p, label) = st.hid.clone().unwrap();
             self.log(format!("Bootloader HID detectado: {label} ({v:04X}:{p:04X})."), Kind::Info);
+            connected = Some(("pic18f4550", "bootloader HID".into()));
             if self.hid_pending_upload.is_some() && self.hid.is_none() {
                 self.hid_wait_until = None;
                 self.start_hid_session(v, p);
             }
         }
         if st.msd_drive.is_some() && self.det.msd_drive.is_none() {
-            self.log(format!("Drive do bootloader do PIC detectado: {}", st.msd_drive.clone().unwrap()), Kind::Info);
+            let d = st.msd_drive.clone().unwrap();
+            self.log(format!("Drive do bootloader do PIC detectado: {d}"), Kind::Info);
+            connected = Some(("pic18f4550", format!("drive {d}")));
+        }
+        if let Some((d, id)) = &st.uf2_drive {
+            if self.det.uf2_drive.as_ref().map(|x| &x.0) != Some(d) {
+                connected = Some((id, format!("drive {d} (modo BOOTSEL)")));
+            }
         }
         for p in &st.ports {
             if !self.det.ports.iter().any(|o| o.name == p.name) {
-                let b = p.board_id.map(|b| boards::board(b).name).unwrap_or("dispositivo serial");
-                self.log(format!("Conectado: {} — {} ({})", p.name, b, p.desc), Kind::Muted);
+                match p.board_id {
+                    Some(id) => {
+                        if connected.is_none() {
+                            connected = Some((id, p.name.clone()));
+                        }
+                    }
+                    None => self.log(format!("Conectado: {} — dispositivo serial ({})", p.name, p.desc), Kind::Muted),
+                }
             }
+        }
+        let gone: Vec<String> = self
+            .det
+            .ports
+            .iter()
+            .filter(|o| !st.ports.iter().any(|p| p.name == o.name))
+            .map(|o| format!("🔌 Placa removida: {} ({})", o.board_id.map(|b| boards::board(b).name).unwrap_or("dispositivo serial"), o.name))
+            .collect();
+        for g in gone {
+            self.log(g, Kind::Warn);
         }
         // Escolhe a porta automaticamente quando a atual some ou não há nenhuma.
         let still = self.port.as_ref().is_some_and(|cur| st.ports.iter().any(|p| &p.name == cur));
-        if !still {
+        let new_port = connected.as_ref().and_then(|(_, onde)| st.ports.iter().find(|p| &p.name == onde)).map(|p| p.name.clone());
+        if new_port.is_some() {
+            self.port = new_port;
+        } else if !still {
             let board = self.settings.board_id.clone();
             self.port = st
                 .ports
@@ -610,6 +641,17 @@ impl AlphaApp {
                 .map(|p| p.name.clone());
         }
         self.det = st;
+        if let Some((id, onde)) = connected {
+            self.on_board_connected(id, &onde);
+        }
+    }
+
+    /// Há uma placa conectada (porta serial escolhida, bootloader do PIC ou drive UF2)?
+    pub(crate) fn board_connected(&self) -> bool {
+        self.port.as_ref().is_some_and(|p| self.det.ports.iter().any(|x| &x.name == p))
+            || self.det.hid.is_some()
+            || self.det.msd_drive.is_some()
+            || self.det.uf2_drive.is_some()
     }
 
     fn start_hid_session(&mut self, vid: u16, pid: u16) {
@@ -689,7 +731,7 @@ impl AlphaApp {
     }
 
     fn open_path(&mut self, p: &Path) {
-        if project::is_alf(p) {
+        if project::is_alf(p) || p.is_dir() {
             self.open_alf(p);
             return;
         }
@@ -703,11 +745,10 @@ impl AlphaApp {
                 self.new_doc(Some(p.to_path_buf()), text);
                 self.settings.push_recent(p.to_path_buf());
                 if let Some((dir, meta)) = project::meta_for_file(p) {
-                    if !meta.placa.is_empty() && boards::BOARDS.iter().any(|b| b.id == meta.placa) {
-                        self.settings.board_id = meta.placa.clone();
-                    }
+                    self.apply_project_board(&meta.placa);
                     self.settings.project_dir = Some(dir);
                 } else if let Some(parent) = p.parent() {
+                    self.project_board.clear();
                     if self.settings.project_dir.is_none() {
                         self.settings.project_dir = Some(parent.to_path_buf());
                     }
@@ -717,17 +758,17 @@ impl AlphaApp {
         }
     }
 
-    /// Abre um projeto pelo seu .alf (dois cliques no Windows, linha de comando ou Abrir arquivo).
+    /// Abre um projeto .alf (a pasta, o seu projeto.json, um .alf antigo ou a pasta de um projeto
+    /// antigo, que vira .alf). Dois cliques no Windows, linha de comando, galeria ou Abrir projeto.
     pub(crate) fn open_alf(&mut self, p: &Path) {
-        match project::open_alf(p) {
+        match project::open_project(p) {
             Ok((dir, meta, main)) => {
-                if !meta.placa.is_empty() && boards::BOARDS.iter().any(|b| b.id == meta.placa) {
-                    self.settings.board_id = meta.placa.clone();
-                }
+                self.apply_project_board(&meta.placa);
                 self.settings.project_dir = Some(dir.clone());
                 self.sketch_sel = Some(dir.clone());
-                self.settings.push_recent(p.to_path_buf());
-                log::info!(target: "alpha_ide::projeto", "Projeto aberto: {} ({})", p.display(), meta.placa);
+                self.sketch_cache = None;
+                self.settings.push_recent(dir.clone());
+                log::info!(target: "alpha_ide::projeto", "Projeto aberto: {} ({})", dir.display(), meta.placa);
                 match main {
                     Some(f) => self.open_path(&f),
                     None => self.log(format!("O projeto {} não tem arquivo .c, .py, .ino ou .v", dir.display()), Kind::Warn),
@@ -737,12 +778,52 @@ impl AlphaApp {
         }
     }
 
+    /// Placa do projeto aberto: a gravada nele, ou, em "Auto-selecionar", a que estiver conectada.
+    fn apply_project_board(&mut self, placa: &str) {
+        self.project_board = placa.to_string();
+        if placa == project::AUTO_BOARD || placa.is_empty() {
+            if let Some(id) = self.connected_board() {
+                self.settings.board_id = id.to_string();
+            }
+        } else if boards::BOARDS.iter().any(|b| b.id == placa) {
+            self.settings.board_id = placa.to_string();
+        }
+    }
+
+    /// Placa reconhecida que está conectada agora (porta serial, bootloader do PIC ou drive UF2).
+    fn connected_board(&self) -> Option<&'static str> {
+        if self.det.hid.is_some() || self.det.msd_drive.is_some() {
+            return Some("pic18f4550");
+        }
+        if let Some((_, id)) = &self.det.uf2_drive {
+            return Some(id);
+        }
+        let cur = self.settings.board_id.as_str();
+        self.det.ports.iter().find(|p| p.board_id == Some(cur)).or(self.det.ports.iter().find(|p| p.board_id.is_some())).and_then(|p| p.board_id)
+    }
+
+    /// Uma placa acabou de ser conectada: vira a placa alvo, a não ser que o projeto aberto seja de outra.
+    fn on_board_connected(&mut self, id: &'static str, onde: &str) {
+        let b = boards::board(id);
+        let proj = self.project_board.clone();
+        let auto = proj.is_empty() || proj == project::AUTO_BOARD || self.docs.is_empty();
+        if auto || proj == id {
+            let changed = self.settings.board_id != id;
+            self.settings.board_id = id.to_string();
+            if changed {
+                self.settings.save();
+            }
+            self.log(format!("🔌 Placa detectada: {} ({}) → {onde}", b.name, b.chip), Kind::Ok);
+        } else {
+            let alvo = boards::board(&proj).name;
+            self.log(format!("⚠ Placa detectada ({}) ≠ placa do projeto ({alvo}). A compilação usa a placa do projeto.", b.name), Kind::Warn);
+        }
+    }
+
     fn open_dialog(&mut self) {
         let start = self.settings.project_dir.clone().unwrap_or_else(paths::projects_root);
         if let Some(files) = rfd::FileDialog::new()
             .set_directory(start)
-            .add_filter("Projetos e código", &["alf", "py", "c", "h", "ino", "cpp", "v", "sv", "cst", "hex", "txt", "md", "json"])
-            .add_filter("Projeto Alpha IDE", &["alf"])
             .add_filter("Código", &["py", "c", "h", "ino", "cpp", "v", "sv", "cst", "hex", "txt", "md", "json"])
             .add_filter("Todos", &["*"])
             .pick_files()
@@ -750,6 +831,15 @@ impl AlphaApp {
             for f in files {
                 self.open_path(&f);
             }
+        }
+    }
+
+    /// Abrir projeto: escolhe a pasta .alf (ou a pasta de um projeto antigo).
+    pub(crate) fn open_project_dialog(&mut self) {
+        let start = paths::projects_root();
+        if let Some(d) = rfd::FileDialog::new().set_title("Abrir projeto .alf").set_directory(start).pick_folder() {
+            self.gallery_open = false;
+            self.open_alf(&d);
         }
     }
 
@@ -1070,6 +1160,9 @@ impl AlphaApp {
         if pressed(ctrl, Key::N) {
             self.open_wizard();
         }
+        if pressed(cs, Key::O) {
+            self.open_project_dialog();
+        }
         if pressed(ctrl, Key::O) {
             self.open_dialog();
         }
@@ -1191,15 +1284,16 @@ impl AlphaApp {
     // ───────────── Assistente de novo projeto ─────────────
 
     fn open_wizard(&mut self) {
-        let board = self.settings.board_id.clone();
-        let b = boards::board(&board);
+        // Placa conectada já vem escolhida; sem nenhuma, o projeto começa em "Auto-selecionar".
+        let board = self.connected_board().map(str::to_string).unwrap_or_else(|| project::AUTO_BOARD.to_string());
+        let lang = if board == project::AUTO_BOARD { Lang::C } else { boards::board(&board).default_lang };
         self.wizard = Wizard {
             open: true,
             name: "meu_projeto".into(),
             board: board.clone(),
-            lang: Some(b.default_lang),
+            lang: Some(lang),
             folder: paths::projects_root().display().to_string(),
-            file: project::default_name(&board, b.default_lang).into(),
+            file: project::default_name(&board, lang).into(),
         };
     }
 
@@ -1214,22 +1308,26 @@ impl AlphaApp {
         let folder = PathBuf::from(&w.folder);
         let board = w.board.clone();
         let file = if w.file.trim().is_empty() { project::default_name(&board, lang).to_string() } else { w.file.trim().to_string() };
-        if folder.join(&name).exists() {
-            self.log(format!("A pasta {} já existe — escolha outro nome.", folder.join(&name).display()), Kind::Err);
+        let dir = folder.join(format!("{name}.alf"));
+        if dir.exists() {
+            self.log(format!("O projeto {} já existe — escolha outro nome.", dir.display()), Kind::Err);
             return;
         }
         match project::create(&folder, &name, &board, lang, &file) {
-            Ok(f) => {
-                self.settings.board_id = board.clone();
+            Ok(_) => {
                 self.wizard.open = false;
-                self.open_path(&f);
-                self.settings.project_dir = Some(folder.join(&name));
-                self.log(format!("Projeto: {name}  |  {}  |  {}", boards::board(&board).name, lang.label()), Kind::Info);
+                self.gallery_open = false;
+                self.open_alf(&dir);
+                let placa = if board == project::AUTO_BOARD { "Auto-selecionar".to_string() } else { boards::board(&board).name.to_string() };
+                self.log(format!("Projeto: {name}.alf  |  {placa}  |  {}", lang.label()), Kind::Info);
             }
             Err(e) => self.log(format!("Erro ao criar o projeto: {e}"), Kind::Err),
         }
     }
 }
+
+/// Linguagens de um projeto sem placa definida.
+const AUTO_LANGS: &[Lang] = &[Lang::C, Lang::Python, Lang::Ino];
 
 fn same_file(a: &Path, b: &Path) -> bool {
     a == b || (std::fs::canonicalize(a).ok().is_some() && std::fs::canonicalize(a).ok() == std::fs::canonicalize(b).ok())
@@ -1912,6 +2010,12 @@ impl AlphaApp {
     }
 
     fn cardputer_tab(&mut self, ui: &mut egui::Ui) {
+        // O .bin do projeto aberto (gerado em <projeto>.alf/build) já vem escolhido.
+        if self.cp.file.trim().is_empty() {
+            if let Some(bin) = self.settings.project_dir.as_ref().and_then(|d| cardputer::find_built_bin(&d.join(project::BUILD_DIR))) {
+                self.cp.file = bin.display().to_string();
+            }
+        }
         let busy = self.cp_busy();
         if !busy && self.cp.last_scan.is_none_or(|t| t.elapsed() > Duration::from_secs(2)) {
             self.cp_scan();
@@ -1948,7 +2052,8 @@ impl AlphaApp {
             ui.label("Arquivo .bin:");
             ui.add(TextEdit::singleline(&mut self.cp.file).desired_width(380.0).hint_text("firmware completo ou só o app"));
             if ui.button("Escolher…").clicked() {
-                if let Some(f) = rfd::FileDialog::new().add_filter("Firmware ESP32", &["bin"]).pick_file() {
+                let start = self.settings.project_dir.as_ref().map(|d| d.join(project::BUILD_DIR)).filter(|d| d.is_dir()).unwrap_or_else(paths::projects_root);
+                if let Some(f) = rfd::FileDialog::new().set_directory(start).add_filter("Firmware ESP32", &["bin"]).pick_file() {
                     self.cp.file = f.display().to_string();
                 }
             }
@@ -2034,7 +2139,16 @@ impl AlphaApp {
                     ui.end_row();
                     ui.label("Placa");
                     let cur = self.wizard.board.clone();
-                    egui::ComboBox::from_id_salt("wiz_board").selected_text(boards::board(&cur).name).width(240.0).show_ui(ui, |ui| {
+                    let auto = cur == project::AUTO_BOARD;
+                    let shown = if auto { "Auto-selecionar" } else { boards::board(&cur).name };
+                    egui::ComboBox::from_id_salt("wiz_board").selected_text(shown).width(240.0).show_ui(ui, |ui| {
+                        if ui.selectable_label(auto, "Auto-selecionar (a placa que você conectar)").clicked() {
+                            self.wizard.board = project::AUTO_BOARD.into();
+                            let l = self.wizard.lang.filter(|l| AUTO_LANGS.contains(l)).unwrap_or(Lang::C);
+                            self.wizard.lang = Some(l);
+                            self.wizard.file = project::default_name(project::AUTO_BOARD, l).into();
+                        }
+                        ui.separator();
                         for b in boards::BOARDS {
                             if ui.selectable_label(cur == b.id, format!("{} ({})", b.name, b.chip)).clicked() {
                                 self.wizard.board = b.id.into();
@@ -2046,7 +2160,7 @@ impl AlphaApp {
                     ui.end_row();
                     ui.label("Linguagem");
                     ui.horizontal(|ui| {
-                        let langs = boards::board(&self.wizard.board).langs;
+                        let langs = if self.wizard.board == project::AUTO_BOARD { AUTO_LANGS } else { boards::board(&self.wizard.board).langs };
                         for l in langs {
                             if ui.selectable_label(self.wizard.lang == Some(*l), l.label()).clicked() {
                                 self.wizard.lang = Some(*l);
@@ -2061,7 +2175,7 @@ impl AlphaApp {
                         ui.label(format!(".{}", self.wizard.lang.unwrap_or(Lang::C).ext()));
                     });
                     ui.end_row();
-                    ui.label("Pasta");
+                    ui.label("Salvar em");
                     ui.horizontal(|ui| {
                         ui.add(TextEdit::singleline(&mut self.wizard.folder).desired_width(260.0));
                         if ui.button("…").clicked() {
@@ -2073,11 +2187,15 @@ impl AlphaApp {
                     ui.end_row();
                 });
                 ui.add_space(6.0);
+                if self.wizard.board == project::AUTO_BOARD {
+                    ui.label(RichText::new("Sem placa definida: a IDE usa a placa que estiver conectada (ou a escolhida na barra de baixo).").color(TEXT_DIM).small());
+                }
                 if self.wizard.board == "pic18f4550" {
                     ui.label(RichText::new("PIC18F4550: compila com XC8 e grava pelo bootloader HID (mikroE).").color(TEXT_DIM).small());
                 }
+                ui.label(RichText::new(format!("O projeto é a pasta {}.alf, com o código e os arquivos gerados (.bin, .hex) dentro.", self.wizard.name.trim())).color(TEXT_DIM).small());
                 if self.wizard.lang == Some(Lang::Ino) {
-                    ui.label(RichText::new("O sketch fica em <pasta>/<nome>/<arquivo>/<arquivo>.ino, como o arduino-cli exige.").color(TEXT_DIM).small());
+                    ui.label(RichText::new("O sketch fica em <nome>.alf/<arquivo>/<arquivo>.ino, como o arduino-cli exige.").color(TEXT_DIM).small());
                 }
                 ui.add_space(6.0);
                 if ui.add(egui::Button::new(RichText::new("Criar projeto").color(TEXT_WHITE)).fill(ACCENT)).clicked() {
