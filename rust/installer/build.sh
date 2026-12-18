@@ -11,6 +11,7 @@ mkdir -p "$crate/target/instalador"
 makensis -V2 -DVERSION="$version" \
   -DEXE="$crate/target/x86_64-pc-windows-gnu/release/alpha-ide.exe" \
   -DICONS="$crate/assets" \
+  -DLIBS="${LIBS:-$(dirname "$crate")/bibliotecas}" \
   -DALF_ICON="${ALF_ICON:-alf-chip}" \
   -DOUTFILE="$crate/target/instalador/AlphaIDE-setup-x64.exe" \
   "$here/alpha-ide.nsi"

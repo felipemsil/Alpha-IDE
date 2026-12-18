@@ -24,6 +24,9 @@ SetCompressor /SOLID lzma
 !ifndef ICONS
   !define ICONS "..\assets"
 !endif
+!ifndef LIBS
+  !define LIBS "..\..\bibliotecas"
+!endif
 !ifndef ALF_ICON
   !define ALF_ICON "alf-chip"
 !endif
@@ -98,6 +101,11 @@ Section "Alpha IDE (obrigatório)" SecApp
   File "/oname=${EXENAME}" "${EXE}"
   File "/oname=alpha-ide.ico" "${ICONS}\alpha-ide.ico"
   File "/oname=alf.ico" "${ICONS}\${ALF_ICON}.ico"
+  ; Bibliotecas de exemplo (PIC18, Arduino, MicroPython). Na primeira abertura a IDE
+  ; copia o que faltar para Documentos\Alpha IDE\bibliotecas.
+  SetOutPath "$INSTDIR\bibliotecas"
+  File /r "${LIBS}\*.*"
+  SetOutPath "$INSTDIR"
   WriteUninstaller "$INSTDIR\Desinstalar.exe"
 
   CreateDirectory "$SMPROGRAMS\Alpha IDE"
@@ -168,6 +176,7 @@ Section "Uninstall"
   Delete "$INSTDIR\alpha-ide.ico"
   Delete "$INSTDIR\alf.ico"
   Delete "$INSTDIR\Desinstalar.exe"
+  RMDir /r "$INSTDIR\bibliotecas"
   RMDir "$INSTDIR"
   Delete "$SMPROGRAMS\Alpha IDE\Alpha IDE.lnk"
   Delete "$SMPROGRAMS\Alpha IDE\Desinstalar a Alpha IDE.lnk"
