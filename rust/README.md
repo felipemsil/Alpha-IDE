@@ -1,0 +1,97 @@
+# Alpha IDE em Rust
+
+Reconstrução da Alpha IDE (PyQt6) em Rust, com interface em **egui/eframe**.
+O resultado é um único executável nativo (`alpha-ide.exe`), que abre em
+menos de um segundo e não precisa de Python para a interface.
+
+A versão PyQt6 continua intacta na raiz do repositório. Esta pasta usa as
+mesmas `bibliotecas/` e `projetos/` da raiz.
+
+## Como compilar
+
+```
+cd rust
+cargo build --release
+```
+
+O executável fica em `rust/target/release/alpha-ide(.exe)`. Ele procura as
+pastas `bibliotecas/` e `projetos/` subindo a partir de onde está; para
+apontar outra pasta, defina `ALPHA_IDE_ROOT`.
+
+Gerar o `.exe` do Windows a partir do Linux:
+
+```
+rustup target add x86_64-pc-windows-gnu
+cargo build --release --target x86_64-pc-windows-gnu
+```
+
+Testes do núcleo (parser de HEX, plano de gravação do PIC, editor, realce):
+
+```
+cargo test --lib
+```
+
+## O que já funciona
+
+- Editor com abas, números de linha, realce de Python, C/Arduino e Verilog,
+  indentação automática, pares automáticos, Ctrl+D, Ctrl+/, Tab/Shift+Tab,
+  snippets (Tab) e completar (Ctrl+Espaço), localizar/substituir, ir para linha.
+- Projetos: assistente de novo projeto (alphaide.json, modelos por placa),
+  árvore do projeto, sketchbook, recentes, reabre os arquivos da última sessão.
+- **PIC18F4550**: compilação com XC8 (mesmas flags da versão Python,
+  BootStart lido do bootloader), gravação pelo bootloader HID mikroE
+  (INFO → BOOT → SYNC, mesma validação do .hex antes de apagar qualquer
+  coisa, sessão segurada, REBOOT) e cópia para o drive MSD.
+- **Pico / Pico 2**: MicroPython com `mpremote` (verificar e executar).
+- **ESP32 / S3 / C3 e UNO R4 WiFi**: `arduino-cli compile` e `upload`.
+- **Tang Nano 9K**: yosys + nextpnr-himbaechel + gowin_pack + openFPGALoader.
+- Detecção automática de placas (USB VID:PID, bootloader HID, drive MSD).
+- Monitor serial, plotter serial, terminal com saída colorida, aba de erros
+  com clique para ir à linha.
+- Bibliotecas (XC8 locais, arduino-cli, mpremote mip), formatador,
+  verificação das ferramentas instaladas, git somente leitura.
+- Assistente de IA local via Ollama.
+
+## O que ainda falta em relação à versão PyQt6
+
+- Transferência por Bluetooth para o Cardputer (Alpha-IDE-BT_Test).
+- Depurador, REPL interativo e gerenciador de arquivos da placa.
+- Sugestões de código da IA enquanto digita (só o chat foi portado).
+- Instalação de biblioteca a partir de .zip.
+- Ícone da janela.
+
+## Aba Cardputer (USB-C)
+
+`Ferramentas › Cardputer (USB-C)` ou **Ctrl+Shift+K** abre a aba do M5Stack Cardputer ADV.
+A gravação usa o [espflash](https://github.com/esp-rs/espflash) como biblioteca, sem programa externo:
+
+- **Porta**: o USB nativo do ESP32-S3 (VID 303A) aparece primeiro.
+- **Gravar no Cardputer**: um `.bin` completo (bootloader + partições, ex. `*.merged.bin`) vai para o endereço 0x0;
+  um `.bin` só de app vai para o espaço de app do Alpha Launcher (0x190000) e aparece na aba Apps do launcher.
+  O arquivo é conferido antes (cabeçalho ESP32, chip ESP32-S3, tamanho) e verificado depois de gravar.
+- **Compilar e gravar o launcher**: compila `firmware/cardputer/AlphaLauncher` com o arduino-cli
+  (`esp32:esp32:m5stack_cardputer`) e grava o resultado.
+- **Instalar dependências**: núcleo ESP32 e bibliotecas M5Cardputer e NimBLE-Arduino pelo arduino-cli.
+- **Voltar ao launcher**: apaga só o otadata, o app continua gravado.
+
+Se o Cardputer não entrar em modo de gravação, segure **G0** ao ligar.
+
+## Logs e erros
+
+Tudo o que a IDE faz vai para um arquivo de log por dia, em `%APPDATA%\AlphaIDE\logs`
+(no Linux, `~/.config/AlphaIDE/logs`):
+
+- `alpha-ide-AAAA-MM-DD.log`: log do dia; passando de 5 MB vira `.1.log`. Ficam os 14 mais recentes.
+- `falha-AAAAMMDD-HHMMSS.txt`: se a IDE quebrar, o erro, a pilha e as últimas linhas do log.
+  Na próxima abertura a IDE avisa e oferece **Copiar relatório**.
+- `relatorio-AAAAMMDD-HHMMSS.txt`: gerado pelo botão **Gerar relatório** (aba Log ou menu Ferramentas);
+  leva sistema, placa, portas e o log recente, sem chaves nem senhas, e já vai para a área de transferência.
+
+Na tela: erros aparecem como aviso no canto inferior direito (com **Ver log**), e a aba **Log** mostra
+tudo com filtro por nível e por texto, **Abrir pasta dos logs** e **Copiar o que está visível**.
+Para reportar um problema, anexe o relatório (ou cole o texto copiado) na conversa.
+
+## Janela
+
+A IDE abre maximizada (ocupa a tela, com a barra de título). **F11** (ou `Exibir › Tela cheia`)
+alterna a tela cheia sem bordas; ao sair dela, a janela volta maximizada.
