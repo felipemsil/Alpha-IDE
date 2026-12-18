@@ -1,9 +1,9 @@
 // Alpha Launcher — launcher próprio para o M5Stack Cardputer ADV.
-// Parte do projeto Alpha IDE. Abre firmwares .bin do microSD e recebe .bin por Bluetooth LE.
+// Parte do projeto Alpha IDE. Abre firmwares .bin do microSD (gravados pela IDE no USB-C ou copiados no cartão).
 //
 // Placa: M5Stack Cardputer (ESP32-S3FN8, 8 MB, sem PSRAM). A partitions.csv desta pasta
 // é usada automaticamente pelo arduino-esp32.
-// Bibliotecas: M5Cardputer (traz M5Unified e M5GFX) e NimBLE-Arduino 2.x.
+// Biblioteca: M5Cardputer (traz M5Unified e M5GFX).
 //
 // Teclas: tab troca de aba · ; e . sobem e descem · enter abre · ` (esc) volta · del apaga.
 
@@ -14,13 +14,12 @@
 #include <algorithm>
 #include "config.h"
 #include "installer.h"
-#include "ble_rx.h"
 #include "applog.h"
 
 // ───────────────────────── estado ─────────────────────────
 
-enum Tab { TAB_APPS, TAB_SD, TAB_BLE, TAB_COUNT };
-static const char *TAB_NAMES[TAB_COUNT] = {"Apps", "SD", "BLE"};
+enum Tab { TAB_APPS, TAB_SD, TAB_COUNT };
+static const char *TAB_NAMES[TAB_COUNT] = {"Apps", "SD"};
 
 enum Modal { M_NONE, M_CONFIRM_INSTALL, M_CONFIRM_DELETE, M_INSTALLING, M_INSTALLED, M_MESSAGE };
 
@@ -29,7 +28,6 @@ struct Entry {
   String path;     // caminho no microSD ("" = app instalado em ota_0)
   uint32_t size = 0;
   bool dir = false;
-  bool fresh = false;      // chegou por Bluetooth (inbox)
   bool installed = false;  // app gravado em ota_0
 };
 
@@ -76,7 +74,7 @@ static String baseName(const String &p) {
   return i < 0 ? p : p.substring(i + 1);
 }
 
-static void listBins(const char *dir, bool fresh, std::vector<Entry> &out) {
+static void listBins(const char *dir, std::vector<Entry> &out) {
   File d = SD.open(dir);
   if (!d || !d.isDirectory()) return;
   for (File f = d.openNextFile(); f; f = d.openNextFile()) {
@@ -86,7 +84,6 @@ static void listBins(const char *dir, bool fresh, std::vector<Entry> &out) {
       e.name = n.substring(0, n.length() - 4);
       e.path = joinPath(dir, n);
       e.size = f.size();
-      e.fresh = fresh;
       out.push_back(e);
     }
     f.close();
@@ -105,8 +102,7 @@ static void loadApps() {
     apps.push_back(e);
   }
   if (sdOk) {
-    listBins(DIR_INBOX, true, apps);
-    listBins(DIR_APPS, false, apps);
+    listBins(DIR_APPS, apps);
   }
   selApps = constrain(selApps, 0, max(0, (int)apps.size() - 1));
 }
@@ -148,7 +144,6 @@ static void mountSD() {
   if (sdOk) {
     SD.mkdir(DIR_ROOT);
     SD.mkdir(DIR_APPS);
-    SD.mkdir(DIR_INBOX);
     LOGI("sd", "microSD montado: %llu MB", SD.cardSize() / (1024ULL * 1024ULL));
   } else {
     LOGW("sd", "microSD nao montou (sem cartao ou formato errado)");
@@ -191,14 +186,6 @@ static void drawTopBar(const char *title) {
   canvas.drawString(">_", 5, 8);
   canvas.setTextColor(C_TEXT);
   canvas.drawString(title, 20, 8);
-  // Estado do BLE no meio
-  if (bleRunning()) {
-    BleState s = bleStatus().state;
-    uint16_t dot = s == BleState::Receiving ? C_RED : (s == BleState::Connected ? C_OK : C_WARN);
-    canvas.setTextColor(C_DIM);
-    canvas.drawString("BLE", 150, 8);
-    if (!(s == BleState::Receiving && (millis() / 400) % 2)) canvas.fillCircle(172, 8, 2, dot);
-  }
   drawBattery();
 }
 
@@ -244,7 +231,6 @@ static void drawList(const std::vector<Entry> &list, int sel, int &top, const ch
     bool s = top + i == sel;
     if (s) canvas.fillRoundRect(4, y, 232, rowH - 1, 4, C_SEL);
     if (e.installed) canvas.fillCircle(12, y + 8, 2, C_RED);
-    else if (e.fresh) canvas.fillCircle(12, y + 8, 2, C_OK);
     canvas.setFont(&fonts::Font2);
     canvas.setTextDatum(middle_left);
     canvas.setTextColor(s ? C_TEXT : C_SOFT);
@@ -261,83 +247,6 @@ static void drawList(const std::vector<Entry> &list, int sel, int &top, const ch
     int h = max(6, 72 * rows / (int)list.size());
     int y = 36 + (72 - h) * top / max(1, (int)list.size() - rows);
     canvas.fillRect(237, y, 2, h, C_DIM);
-  }
-}
-
-static void drawBleTab() {
-  const BleStatus &s = bleStatus();
-  canvas.setTextDatum(top_left);
-  canvas.setFont(&fonts::Font2);
-  canvas.setTextColor(C_TEXT);
-  if (!bleRunning()) {
-    canvas.drawString("Bluetooth desligado", 10, 42);
-    canvas.setFont(&fonts::Font0);
-    canvas.setTextColor(C_SOFT);
-    canvas.drawString("Enter liga e espera um .bin do Alpha IDE.", 10, 66);
-    canvas.drawString("Os arquivos vao para /alpha/inbox.", 10, 80);
-    return;
-  }
-  switch (s.state) {
-    case BleState::Advertising:
-    case BleState::Connected:
-      canvas.drawString(s.state == BleState::Connected ? "Conectado" : "Esperando conexao", 10, 40);
-      canvas.setFont(&fonts::Font0);
-      canvas.setTextColor(C_SOFT);
-      canvas.drawString(String("Nome: ") + BLE_NAME, 10, 62);
-      canvas.drawString("Senha de pareamento:", 10, 76);
-      canvas.setFont(&fonts::Font4);
-      canvas.setTextColor(C_RED);
-      canvas.drawString(String(s.passkey), 130, 68);
-      if (s.peer.length()) {
-        canvas.setFont(&fonts::Font0);
-        canvas.setTextColor(C_DIM);
-        canvas.drawString("de " + s.peer, 10, 104);
-      }
-      break;
-    case BleState::Receiving:
-    case BleState::Verifying: {
-      if ((millis() / 600) % 2) canvas.fillCircle(10, 44, 3, C_RED);
-      String t = (s.state == BleState::Verifying ? "Conferindo " : "Recebendo ") + s.fileName;
-      if (t.length() > 30) t = t.substring(0, 29) + "~";
-      canvas.drawString(t, 18, 37);
-      int w = s.total ? (int)(220.0 * s.received / s.total) : 0;
-      canvas.fillRoundRect(10, 60, 220, 10, 5, C_SEL);
-      if (w > 0) canvas.fillRoundRect(10, 60, max(10, w), 10, 5, C_RED);
-      canvas.setFont(&fonts::Font0);
-      canvas.setTextColor(C_TEXT);
-      int pct = s.total ? (int)(100.0 * s.received / s.total) : 0;
-      canvas.drawString(human(s.received) + " / " + human(s.total) + "  " + String(pct) + "%", 10, 78);
-      float secs = (millis() - s.startedMs) / 1000.0f;
-      if (secs > 0.5f && s.received > 0) {
-        float kbs = s.received / 1024.0f / secs;
-        int left = kbs > 0 ? (int)((s.total - s.received) / 1024.0f / kbs) : 0;
-        canvas.setTextDatum(top_right);
-        canvas.setTextColor(C_SOFT);
-        canvas.drawString(String((int)kbs) + " KB/s - " + String(left) + " s", 230, 78);
-        canvas.setTextDatum(top_left);
-      }
-      canvas.setTextColor(C_SOFT);
-      canvas.drawString("Vai para /alpha/inbox; o SHA-256 e conferido.", 10, 98);
-      break;
-    }
-    case BleState::Done:
-      canvas.setTextColor(C_OK);
-      canvas.drawString("Recebido: " + s.fileName, 10, 40);
-      canvas.setFont(&fonts::Font0);
-      canvas.setTextColor(C_SOFT);
-      canvas.drawString("SHA-256 conferido. Enter instala agora,", 10, 66);
-      canvas.drawString("esc deixa na lista de Apps.", 10, 80);
-      break;
-    case BleState::Error:
-      canvas.setTextColor(C_RED);
-      canvas.drawString("Falhou", 10, 40);
-      canvas.setFont(&fonts::Font0);
-      canvas.setTextColor(C_SOFT);
-      canvas.drawString(s.message, 10, 66);
-      canvas.drawString("Enter continua.", 10, 80);
-      break;
-    default:
-      break;
   }
 }
 
@@ -414,7 +323,7 @@ static void drawModal() {
 
 static void render() {
   canvas.fillSprite(C_BG);
-  drawTopBar(tab == TAB_BLE ? "BLE" : "alpha");
+  drawTopBar("alpha");
   drawTabs();
   switch (tab) {
     case TAB_APPS:
@@ -424,10 +333,6 @@ static void render() {
     case TAB_SD:
       drawList(files, selFiles, topFiles, sdOk ? "Pasta vazia" : "Coloque um microSD");
       drawFooter((sdDir + "  - esc sobe").c_str());
-      break;
-    case TAB_BLE:
-      drawBleTab();
-      drawFooter(bleRunning() ? "enter desliga - esc cancelar - tab aba" : "enter liga - tab aba");
       break;
     default:
       break;
@@ -480,8 +385,6 @@ static void doInstall() {
     return;
   }
   LOGI("app", "instalando %s", modalEntry.path.c_str());
-  bool wasBle = bleRunning();
-  if (wasBle) bleStop();  // libera RAM e rádio durante a gravação
   modal = M_INSTALLING;
   instDone = 0;
   instTotal = c.appSize;
@@ -489,11 +392,6 @@ static void doInstall() {
   String err;
   bool ok = installImage(f, c, err, onInstallProgress);
   f.close();
-  if (ok && modalEntry.fresh) {  // sai da inbox para /alpha/apps
-    String dst = joinPath(DIR_APPS, baseName(modalEntry.path));
-    SD.remove(dst);
-    SD.rename(modalEntry.path, dst);
-  }
   if (ok) LOGI("app", "instalado: %s", modalEntry.path.c_str());
   else LOGE("app", "falha ao instalar %s: %s", modalEntry.path.c_str(), err.c_str());
   modal = ok ? M_INSTALLED : M_MESSAGE;
@@ -596,33 +494,6 @@ static void handleKeys(const Keys &k) {
       modalEntry = files[selFiles];
       modal = M_CONFIRM_DELETE;
     }
-  } else if (tab == TAB_BLE) {
-    const BleStatus &s = bleStatus();
-    if (s.state == BleState::Done) {
-      if (k.enter) {
-        Entry e;
-        e.path = s.message;
-        e.name = s.fileName;
-        e.fresh = true;
-        File f = SD.open(e.path, FILE_READ);
-        e.size = f ? f.size() : 0;
-        if (f) f.close();
-        bleAcknowledge();
-        askInstall(e);
-      } else if (k.esc) {
-        bleAcknowledge();
-        loadApps();
-      }
-    } else if (s.state == BleState::Error) {
-      if (k.enter || k.esc) bleAcknowledge();
-    } else if (k.enter) {
-      if (bleRunning()) bleStop();
-      else if (sdOk) bleStart();
-      else {
-        modal = M_MESSAGE;
-        modalText = "coloque um microSD antes";
-      }
-    }
   }
 }
 
@@ -670,19 +541,11 @@ void setup() {
 void loop() {
   M5Cardputer.update();
   handleKeys(readKeys());
-  bleLoop();
   readBattery();
   logPoll();
-  static BleState lastBle = BleState::Off;
-  static uint32_t lastRx = 0, lastFrame = 0;
-  const BleStatus &s = bleStatus();
-  if (s.state != lastBle || s.received != lastRx) {
-    lastBle = s.state;
-    lastRx = s.received;
-    dirty = true;
-  }
-  // Animações (bateria piscando, ponto pulsando) a cada 200 ms.
-  bool animating = battPct <= 10 || s.state == BleState::Receiving;
+  static uint32_t lastFrame = 0;
+  // Bateria piscando a cada 200 ms quando está no fim.
+  bool animating = battPct <= 10;
   if (dirty || (animating && millis() - lastFrame > 200)) {
     dirty = false;
     lastFrame = millis();

@@ -1,7 +1,7 @@
 #pragma once
 // Log do Alpha Launcher: cada linha vai na hora para a serial USB (115200) e,
 // com microSD montado, para /alpha/logs/launcher.log (passa de 256 KB → vira
-// launcher.old.log). Linhas de outras tarefas (BLE) esperam numa fila e são
+// launcher.old.log). Linhas de outras tarefas esperam numa fila e são
 // gravadas no microSD pelo loop principal, que é o único que mexe no cartão.
 #include <Arduino.h>
 

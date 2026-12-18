@@ -233,7 +233,7 @@ pub fn run(c: &Ctx) -> Plan {
             args.extend(["cp".to_string(), s(file), ":main.py".into()]);
             Plan::Steps { steps: vec![Step::new(s(&mp), args).timeout(120)], ok_msg: "Enviado como main.py.".into(), tag: "mpremote".into() }
         }
-        "esp32" | "esp32s3" | "esp32c3" | "arduino_r4_wifi" => {
+        "esp32" | "esp32s3" | "esp32c3" | "cardputer" | "arduino_r4_wifi" => {
             let Some(cli) = arduino_cli(c.arduino_cli_saved) else {
                 return Plan::Fail("Arduino CLI não encontrado.".into(), Some("Instale o arduino-cli e ponha no PATH.".into()));
             };

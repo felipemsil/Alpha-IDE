@@ -13,7 +13,7 @@ use alpha_ide::core::serial::{BAUDS, LineEnding, SerialConn, SerialEvent};
 use alpha_ide::core::settings::Settings;
 use alpha_ide::core::theme::*;
 use alpha_ide::core::tools::{self, Plan};
-use alpha_ide::core::{ai, detect, fpga, paths, project, snippets, xc8};
+use alpha_ide::core::{ai, detect, fpga, paths, project, snippets, update, xc8};
 use crossbeam_channel::{Receiver, Sender, unbounded};
 use eframe::egui::{
     self, Align, Color32, FontId, Key, KeyboardShortcut, Modifiers, RichText, TextEdit, text::CCursor, text::CCursorRange,
@@ -144,7 +144,8 @@ pub struct AlphaApp {
     after_done: Option<Box<dyn FnOnce(&mut AlphaApp, bool)>>,
     bottom_tab: BottomTab,
     show_bottom: bool,
-    show_sidebar: bool,
+    /// Galeria "Seus projetos" aberta por cima do código (Ctrl+B).
+    gallery_open: bool,
     // Placas
     detect_rx: Receiver<DetectState>,
     det: DetectState,
@@ -172,6 +173,18 @@ pub struct AlphaApp {
     crash_notice: Option<PathBuf>,
     /// Quadros desenhados; nos primeiros, pede a janela maximizada.
     frames: u32,
+    /// Atualização automática pelo GitHub Releases (ver core/update.rs).
+    updater: update::Updater,
+    /// Último estado visto do Cardputer no USB (para avisar quando ele aparece).
+    cp_on_usb: bool,
+    /// Tela de carregamento: quando começou e o logo; `None` depois que ela some.
+    splash: Option<(Instant, egui::TextureHandle)>,
+    /// Nome do arquivo pedido na linha de comando (aparece na última etapa da tela de carregamento).
+    startup_name: Option<String>,
+    /// Logo da família, para a galeria e a barra de menus.
+    logo_tex: egui::TextureHandle,
+    /// Ícone do .alf nos cards da galeria.
+    alf_tex: egui::TextureHandle,
     // Busca
     find_open: bool,
     find_text: String,
@@ -239,7 +252,7 @@ impl AlphaApp {
             after_done: None,
             bottom_tab: BottomTab::Terminal,
             show_bottom: true,
-            show_sidebar: true,
+            gallery_open: false,
             detect_rx: detect::start(),
             det: DetectState::default(),
             port: None,
@@ -263,6 +276,16 @@ impl AlphaApp {
             toasts: vec![],
             crash_notice: logging::unseen_crash(),
             frames: 0,
+            updater: update::Updater::default(),
+            cp_on_usb: false,
+            splash: Some((Instant::now(), alpha_ide::familia::splash::logo_texture(&cc.egui_ctx))),
+            startup_name: args.iter().find(|p| p.is_file()).and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned()),
+            logo_tex: alpha_ide::familia::splash::logo_texture(&cc.egui_ctx),
+            alf_tex: cc.egui_ctx.load_texture(
+                "alf",
+                egui::ColorImage::from_rgba_unmultiplied([64, 64], &alpha_ide::familia::logo::document_rgba(64)),
+                egui::TextureOptions::LINEAR,
+            ),
             serial_ending: LineEnding::Nl,
             serial_timestamps: false,
             plotter: Plotter::default(),
@@ -303,11 +326,25 @@ impl AlphaApp {
             py_err_re: Regex::new(r#"File "(.+?)", line (\d+)"#).unwrap(),
         };
         log::info!("Alpha IDE (Rust) — raiz: {}", paths::ide_root().display());
+        // Só a cópia instalada no Windows procura sozinha (a portátil fica como está).
+        let now = chrono::Local::now().timestamp();
+        if cfg!(windows)
+            && app.settings.auto_update
+            && update::configured()
+            && update::is_installed()
+            && now - app.settings.last_update_check > update::CHECK_INTERVAL_S
+        {
+            let ctx = cc.egui_ctx.clone();
+            app.updater.check(false, move || ctx.request_repaint());
+            app.settings.last_update_check = now;
+            app.settings.save();
+        }
         // Mesmas linhas iniciais do terminal da versão PyQt6.
         app.log("Alpha IDE — pronto", Kind::Muted);
         app.log("Ctrl+N: Novo projeto  |  Ctrl+E: Executar  |  Ctrl+R: Verificar", Kind::Info);
         app.log("Templates: menu Debug  |  Gerenciadores: menu Ferramentas  |  Versões: menu Git", Kind::Muted);
         // Como na versão PyQt6, começa na tela inicial; só abre o que vier na linha de comando.
+        // Um .alf aberto com dois cliques chega aqui e abre o projeto.
         for p in args {
             if p.is_file() {
                 app.open_path(&p);
@@ -652,6 +689,10 @@ impl AlphaApp {
     }
 
     fn open_path(&mut self, p: &Path) {
+        if project::is_alf(p) {
+            self.open_alf(p);
+            return;
+        }
         if let Some(i) = self.docs.iter().position(|d| d.path.as_deref().is_some_and(|q| same_file(q, p))) {
             self.active = i;
             return;
@@ -676,10 +717,32 @@ impl AlphaApp {
         }
     }
 
+    /// Abre um projeto pelo seu .alf (dois cliques no Windows, linha de comando ou Abrir arquivo).
+    pub(crate) fn open_alf(&mut self, p: &Path) {
+        match project::open_alf(p) {
+            Ok((dir, meta, main)) => {
+                if !meta.placa.is_empty() && boards::BOARDS.iter().any(|b| b.id == meta.placa) {
+                    self.settings.board_id = meta.placa.clone();
+                }
+                self.settings.project_dir = Some(dir.clone());
+                self.sketch_sel = Some(dir.clone());
+                self.settings.push_recent(p.to_path_buf());
+                log::info!(target: "alpha_ide::projeto", "Projeto aberto: {} ({})", p.display(), meta.placa);
+                match main {
+                    Some(f) => self.open_path(&f),
+                    None => self.log(format!("O projeto {} não tem arquivo .c, .py, .ino ou .v", dir.display()), Kind::Warn),
+                }
+            }
+            Err(e) => self.log(format!("Não consegui abrir o projeto: {e}"), Kind::Err),
+        }
+    }
+
     fn open_dialog(&mut self) {
         let start = self.settings.project_dir.clone().unwrap_or_else(paths::projects_root);
         if let Some(files) = rfd::FileDialog::new()
             .set_directory(start)
+            .add_filter("Projetos e código", &["alf", "py", "c", "h", "ino", "cpp", "v", "sv", "cst", "hex", "txt", "md", "json"])
+            .add_filter("Projeto Alpha IDE", &["alf"])
             .add_filter("Código", &["py", "c", "h", "ino", "cpp", "v", "sv", "cst", "hex", "txt", "md", "json"])
             .add_filter("Todos", &["*"])
             .pick_files()
@@ -991,7 +1054,7 @@ impl AlphaApp {
             self.show_bottom = true;
             self.bottom_tab = BottomTab::Plotter;
         }
-        if pressed(cs, Key::K) {
+        if pressed(cs, Key::K) && self.cardputer_visible() {
             self.show_bottom = true;
             self.bottom_tab = BottomTab::Cardputer;
         }
@@ -1055,7 +1118,7 @@ impl AlphaApp {
             self.settings_open = true;
         }
         if pressed(ctrl, Key::B) {
-            self.show_sidebar = !self.show_sidebar;
+            self.gallery_open = !self.gallery_open && !self.docs.is_empty();
         }
         if pressed(ctrl, Key::J) {
             self.show_bottom = !self.show_bottom;
@@ -1227,8 +1290,12 @@ fn kind_color(k: Kind) -> Color32 {
 impl eframe::App for AlphaApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
-        // Abre maximizada: alguns gerenciadores de janela ignoram o pedido feito
-        // antes de a janela aparecer, então repete nos primeiros quadros.
+        if self.splash.is_some() {
+            self.splash_screen(ui);
+            return;
+        }
+        // Depois da tela de carregamento a janela maximiza: alguns gerenciadores de janela
+        // ignoram o primeiro pedido, então repete nos primeiros quadros.
         if self.frames < 3 {
             self.frames += 1;
             if !ctx.input(|i| i.viewport().fullscreen.unwrap_or(false)) {
@@ -1236,6 +1303,7 @@ impl eframe::App for AlphaApp {
             }
         }
         self.pump_channels(&ctx);
+        self.cardputer_watch();
         self.shortcuts(&ctx);
         self.handle_close(&ctx);
         self.update_title(&ctx);
@@ -1257,6 +1325,152 @@ impl eframe::App for AlphaApp {
 }
 
 impl AlphaApp {
+    /// Tela de carregamento (código se escrevendo); no fim devolve as bordas e maximiza a janela.
+    fn splash_screen(&mut self, ui: &mut egui::Ui) {
+        use alpha_ide::familia::splash;
+        let ctx = ui.ctx().clone();
+        // Os canais (detecção de placas, logs) continuam andando por baixo.
+        self.pump_channels(&ctx);
+        let Some((start, logo)) = &self.splash else { return };
+        let progress = start.elapsed().as_secs_f32() / splash::MIN_SECONDS;
+        let last = splash::STEPS[splash::STEPS.len() - 1];
+        let step = match (&self.startup_name, splash::step_name(progress.min(1.0))) {
+            (Some(n), s) if s == last => format!("Abrindo {n}"),
+            (None, s) if s == last => "Pronto".to_owned(),
+            (_, s) => s.to_owned(),
+        };
+        let skip = ctx.input(|i| i.pointer.any_click() || i.key_pressed(egui::Key::Escape));
+        let time = ctx.input(|i| i.time);
+        egui::CentralPanel::default().frame(egui::Frame::new()).show(ui, |ui| {
+            splash::paint(ui.painter(), ui.max_rect(), progress, &step, logo, time);
+        });
+        if progress < 1.0 && !skip {
+            ctx.request_repaint();
+            return;
+        }
+        self.splash = None;
+        self.frames = 0;
+        ctx.send_viewport_cmd(egui::ViewportCommand::Decorations(true));
+        ctx.send_viewport_cmd(egui::ViewportCommand::Resizable(true));
+        ctx.send_viewport_cmd(egui::ViewportCommand::MinInnerSize(egui::vec2(800.0, 560.0)));
+        // Tamanho e posição de reserva, centralizados, para quando a janela sair do modo maximizado.
+        let monitor = ctx.input(|i| i.viewport().monitor_size).filter(|m| m.x > 0.0 && m.y > 0.0);
+        let size = monitor.map_or(egui::vec2(1280.0, 800.0), |m| egui::vec2(1280.0f32.min(m.x * 0.9), 800.0f32.min(m.y * 0.85)).max(egui::vec2(800.0, 560.0)));
+        if let Some(m) = monitor {
+            ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition((((m - size) / 2.0).max(egui::vec2(0.0, 0.0))).to_pos2()));
+        }
+        ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(size));
+        ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(true));
+        ctx.request_repaint();
+    }
+
+    /// A aba Cardputer só aparece com um Cardputer no USB (USB nativo da Espressif, VID 303A)
+    /// ou num projeto feito para ele.
+    pub(crate) fn cardputer_visible(&self) -> bool {
+        self.settings.board_id == "cardputer" || self.det.ports.iter().any(|p| p.esp_native)
+    }
+
+    /// Avisa no Terminal quando o Cardputer aparece ou some no USB.
+    fn cardputer_watch(&mut self) {
+        let on_usb = self.det.ports.iter().any(|p| p.esp_native);
+        if on_usb != self.cp_on_usb {
+            self.cp_on_usb = on_usb;
+            if on_usb {
+                self.log("Cardputer conectado no USB-C: aba Cardputer disponível no painel de baixo.", Kind::Info);
+            } else if self.bottom_tab == BottomTab::Cardputer && !self.cardputer_visible() {
+                self.bottom_tab = BottomTab::Terminal;
+            }
+        }
+    }
+
+    pub(crate) fn update_banner_visible(&self) -> bool {
+        if self.updater.dismissed {
+            return false;
+        }
+        match self.updater.state() {
+            update::State::Idle => false,
+            update::State::Checking | update::State::UpToDate | update::State::Failed(_) => self.updater.manual,
+            _ => true,
+        }
+    }
+
+    pub(crate) fn check_updates(&mut self, ctx: &egui::Context) {
+        let c = ctx.clone();
+        self.updater.check(true, move || c.request_repaint());
+    }
+
+    /// Faixa de atualização logo abaixo da barra de ícones.
+    pub(crate) fn update_banner(&mut self, ui: &mut egui::Ui) {
+        let ctx = ui.ctx().clone();
+        let muted = TEXT_DIM;
+        ui.horizontal_centered(|ui| {
+            ui.add_space(10.0);
+            ui.spacing_mut().item_spacing.x = 10.0;
+            let (dot, _) = ui.allocate_exact_size(egui::vec2(10.0, 10.0), egui::Sense::hover());
+            ui.painter().circle_filled(dot.center(), 4.0, Color32::from_rgb(0xc6, 0x28, 0x28));
+            let t = |s: String| RichText::new(s).size(12.0).color(TEXT_WHITE);
+            match self.updater.state() {
+                update::State::Checking => {
+                    ui.spinner();
+                    ui.label(t("Procurando atualizações…".into()));
+                }
+                update::State::UpToDate => {
+                    ui.label(t(format!("Você já tem a versão mais recente ({}).", env!("CARGO_PKG_VERSION"))));
+                    if ui.button("Fechar").clicked() {
+                        self.updater.reset();
+                    }
+                }
+                update::State::Failed(e) => {
+                    ui.label(t(format!("Não foi possível procurar atualizações: {e}")));
+                    if ui.button("Fechar").clicked() {
+                        self.updater.reset();
+                    }
+                }
+                update::State::Available(r) => {
+                    ui.label(RichText::new(format!("Alpha IDE {} disponível", r.version)).size(12.0).strong().color(TEXT_WHITE));
+                    ui.label(RichText::new(format!("(você tem a {})", env!("CARGO_PKG_VERSION"))).size(12.0).color(muted));
+                    if cfg!(windows) && ui.button("Atualizar e reiniciar").clicked() {
+                        let c = ctx.clone();
+                        self.updater.download(r.clone(), move || c.request_repaint());
+                    }
+                    if !r.page.is_empty() && ui.button("Novidades").clicked() {
+                        ctx.open_url(egui::OpenUrl::new_tab(r.page.clone()));
+                    }
+                    if ui.button("Depois").clicked() {
+                        self.updater.dismissed = true;
+                    }
+                }
+                update::State::Downloading { done, total } => {
+                    ui.spinner();
+                    let pct = if total > 0 { done as f32 / total as f32 } else { 0.0 };
+                    ui.label(t("Baixando a atualização…".into()));
+                    ui.add(egui::ProgressBar::new(pct).desired_width(180.0).show_percentage());
+                }
+                update::State::Ready(path) => {
+                    ui.label(t("Atualização baixada. A Alpha IDE vai fechar, instalar e abrir de novo.".into()));
+                    if ui.button("Instalar agora").clicked() {
+                        if self.docs.iter().any(|d| d.dirty()) {
+                            self.log("Salve ou feche os arquivos com alterações antes de instalar a atualização.", Kind::Warn);
+                        } else {
+                            match update::run_installer(&path) {
+                                Ok(()) => {
+                                    log::info!(target: "alpha_ide::atualizacao", "Instalador iniciado; fechando para atualizar");
+                                    self.allow_close = true;
+                                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                                }
+                                Err(e) => self.log(e, Kind::Err),
+                            }
+                        }
+                    }
+                    if ui.button("Depois").clicked() {
+                        self.updater.dismissed = true;
+                    }
+                }
+                update::State::Idle => {}
+            }
+        });
+    }
+
     fn update_title(&self, ctx: &egui::Context) {
         let t = match self.active_doc() {
             Some(d) => format!("{}{} — Alpha IDE", d.title(), if d.dirty() { " •" } else { "" }),
@@ -1653,9 +1867,9 @@ impl AlphaApp {
         let steps = vec![
             s(&["core", "update-index", "--additional-urls", &url]),
             s(&["core", "install", "esp32:esp32", "--additional-urls", &url]),
-            s(&["lib", "install", "M5Cardputer", "NimBLE-Arduino"]),
+            s(&["lib", "install", "M5Cardputer"]),
         ];
-        self.cp_log("Instalando o núcleo ESP32 e as bibliotecas M5Cardputer e NimBLE-Arduino (veja o Terminal).", Kind::Info);
+        self.cp_log("Instalando o núcleo ESP32 e a biblioteca M5Cardputer (veja o Terminal).", Kind::Info);
         self.start_steps(steps, "Dependências do Cardputer".into(), "Dependências instaladas.".into());
     }
 
@@ -1756,7 +1970,7 @@ impl AlphaApp {
                     self.cp.sketch = d.display().to_string();
                 }
             }
-            if ui.add_enabled(!busy, egui::Button::new("Instalar dependências")).on_hover_text("Núcleo ESP32 e bibliotecas M5Cardputer e NimBLE-Arduino, pelo arduino-cli").clicked() {
+            if ui.add_enabled(!busy, egui::Button::new("Instalar dependências")).on_hover_text("Núcleo ESP32 e biblioteca M5Cardputer, pelo arduino-cli").clicked() {
                 self.cp_install_deps();
             }
             if ui.add_enabled(!busy, egui::Button::new("Compilar e gravar o launcher")).clicked() {

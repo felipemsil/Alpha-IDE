@@ -54,15 +54,15 @@ cargo test --lib
 
 ## O que ainda falta em relação à versão PyQt6
 
-- Transferência por Bluetooth para o Cardputer (Alpha-IDE-BT_Test).
 - Depurador, REPL interativo e gerenciador de arquivos da placa.
 - Sugestões de código da IA enquanto digita (só o chat foi portado).
 - Instalação de biblioteca a partir de .zip.
-- Ícone da janela.
 
 ## Aba Cardputer (USB-C)
 
-`Ferramentas › Cardputer (USB-C)` ou **Ctrl+Shift+K** abre a aba do M5Stack Cardputer ADV.
+A aba do M5Stack Cardputer ADV só aparece quando o Cardputer está ligado no USB-C (USB nativo da Espressif,
+VID 303A) ou quando o projeto aberto é de placa **M5Stack Cardputer**. Aí `Ferramentas › Cardputer (USB-C)` ou
+**Ctrl+Shift+K** abre a aba.
 A gravação usa o [espflash](https://github.com/esp-rs/espflash) como biblioteca, sem programa externo:
 
 - **Porta**: o USB nativo do ESP32-S3 (VID 303A) aparece primeiro.
@@ -71,7 +71,7 @@ A gravação usa o [espflash](https://github.com/esp-rs/espflash) como bibliotec
   O arquivo é conferido antes (cabeçalho ESP32, chip ESP32-S3, tamanho) e verificado depois de gravar.
 - **Compilar e gravar o launcher**: compila `firmware/cardputer/AlphaLauncher` com o arduino-cli
   (`esp32:esp32:m5stack_cardputer`) e grava o resultado.
-- **Instalar dependências**: núcleo ESP32 e bibliotecas M5Cardputer e NimBLE-Arduino pelo arduino-cli.
+- **Instalar dependências**: núcleo ESP32 e biblioteca M5Cardputer pelo arduino-cli.
 - **Voltar ao launcher**: apaga só o otadata, o app continua gravado.
 
 Se o Cardputer não entrar em modo de gravação, segure **G0** ao ligar.

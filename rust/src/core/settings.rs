@@ -19,6 +19,10 @@ pub struct Settings {
     pub ai_enabled: bool,
     pub fpga_flash: bool,
     pub autosave: bool,
+    /// Procurar versões novas ao abrir (só na cópia instalada no Windows).
+    pub auto_update: bool,
+    /// Última busca automática (segundos desde 1970).
+    pub last_update_check: i64,
 }
 
 impl Default for Settings {
@@ -37,6 +41,8 @@ impl Default for Settings {
             ai_enabled: true,
             fpga_flash: false,
             autosave: false,
+            auto_update: true,
+            last_update_check: 0,
         }
     }
 }

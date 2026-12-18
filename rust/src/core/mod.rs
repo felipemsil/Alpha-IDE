@@ -19,4 +19,5 @@ pub mod snippets;
 pub mod templates;
 pub mod theme;
 pub mod tools;
+pub mod update;
 pub mod xc8;

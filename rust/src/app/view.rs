@@ -1,19 +1,23 @@
 //! Interface com o mesmo visual da versão PyQt6 (ui/*.py da branch principal):
-//! barra de menus, barra de ícones, lateral Sketchbook, abas, tela inicial,
+//! barra de menus, barra de ícones, abas, galeria "Seus projetos" (tela de início da família),
 //! painel inferior, painel do assistente e barra de status.
 use super::*;
 use crate::look::{self, BORDER_MID, Icon, hex};
 use eframe::egui::{Layout, Rect, Sense, Stroke, UiBuilder, Vec2, pos2, vec2};
 use std::time::SystemTime;
 
-/// Um projeto da lista Sketchbook.
+/// Um projeto da galeria "Seus projetos".
 #[derive(Clone)]
 pub(super) struct SketchItem {
     path: PathBuf,
     name: String,
-    detail: String,
-    updated: String,
+    /// Nome curto da placa (ESP32, Pico, PIC18…), vazio quando o projeto não diz.
+    board: String,
+    lang: String,
+    modified: SystemTime,
     main: Option<PathBuf>,
+    /// Primeiras linhas do arquivo principal, para a miniatura do card.
+    preview: Vec<String>,
 }
 
 const TEXT_BB: Color32 = hex(0xbbbbbb);
@@ -88,47 +92,148 @@ fn scan_sketchbook() -> Vec<SketchItem> {
     dirs.into_iter()
         .map(|(t, p)| {
             let name = p.file_name().unwrap_or_default().to_string_lossy().to_string();
-            let mut parts: Vec<String> = vec![];
+            let (mut board, mut lang) = (String::new(), String::new());
             if let Some(m) = project::read_meta(&p) {
-                if !m.placa.is_empty() {
-                    parts.push(m.placa.clone());
+                board = board_short(&m.placa);
+                lang = match m.linguagem.to_lowercase().as_str() {
+                    "python" => "MicroPython",
+                    "c" if m.placa == "pic18f4550" => "C / XC8",
+                    "c" => "C",
+                    "ino" => "Arduino",
+                    "verilog" | "v" => "Verilog",
+                    _ => "",
                 }
-                let lang = match m.linguagem.to_lowercase().as_str() {
-                    "python" => Some("Python"),
-                    "c" if m.placa == "pic18f4550" => Some("C / XC8"),
-                    "c" => Some("C"),
-                    "ino" => Some("Arduino"),
-                    _ => None,
-                };
-                if let Some(l) = lang {
-                    parts.push(l.to_string());
-                }
+                .to_string();
             }
-            let detail = if parts.is_empty() { "Projeto local".to_string() } else { parts.join(" · ") };
-            let updated = chrono::DateTime::<chrono::Local>::from(t).format("%d/%m %H:%M").to_string();
-            SketchItem { main: main_file(&p, &name), path: p, name, detail, updated }
+            let main = project::main_file(&p);
+            let preview = main.as_deref().map(read_preview).unwrap_or_default();
+            SketchItem { main, path: p, name, board, lang, modified: t, preview }
         })
         .collect()
 }
 
-/// Arquivo principal do projeto: nome.c/.py/.ino, senão o primeiro .c/.py/.ino.
-fn main_file(dir: &Path, name: &str) -> Option<PathBuf> {
-    for ext in ["c", "py", "ino"] {
-        let p = dir.join(format!("{name}.{ext}"));
-        if p.is_file() {
-            return Some(p);
+/// Nome curto da placa para o selo do card.
+fn board_short(id: &str) -> String {
+    match id {
+        "" => String::new(),
+        "rpi_pico" => "Pico".into(),
+        "rpi_pico2" => "Pico 2".into(),
+        "pic18f4550" => "PIC18".into(),
+        "arduino_r4_wifi" => "UNO R4".into(),
+        "tang_nano_9k" => "Tang Nano".into(),
+        "cardputer" => "Cardputer".into(),
+        _ => boards::BOARDS.iter().find(|b| b.id == id).map_or(id.to_string(), |b| b.name.to_string()),
+    }
+}
+
+/// Até 8 linhas do começo do arquivo (só os primeiros 2 KB são lidos).
+fn read_preview(path: &Path) -> Vec<String> {
+    use std::io::Read;
+    let mut buf = vec![0u8; 2048];
+    let n = std::fs::File::open(path).and_then(|mut f| f.read(&mut buf)).unwrap_or(0);
+    String::from_utf8_lossy(&buf[..n]).lines().take(8).map(|l| l.replace('\t', "    ")).collect()
+}
+
+/// "hoje, 14:20", "ontem, 09:10", "12 dez, 10:00" ou "12 dez 2025".
+fn when_text(t: SystemTime) -> String {
+    use chrono::Datelike;
+    let t: chrono::DateTime<chrono::Local> = t.into();
+    let today = chrono::Local::now().date_naive();
+    let day = t.date_naive();
+    const MONTHS: [&str; 12] = ["jan", "fev", "mar", "abr", "mai", "jun", "jul", "ago", "set", "out", "nov", "dez"];
+    if day == today {
+        format!("hoje, {}", t.format("%H:%M"))
+    } else if today.pred_opt() == Some(day) {
+        format!("ontem, {}", t.format("%H:%M"))
+    } else if day.year() == today.year() {
+        format!("{} {}, {}", day.day(), MONTHS[day.month0() as usize], t.format("%H:%M"))
+    } else {
+        format!("{} {} {}", day.day(), MONTHS[day.month0() as usize], day.year())
+    }
+}
+
+/// Contorno de retângulo com cantos arredondados (para a borda tracejada do "Novo projeto").
+fn rounded_outline(rect: Rect, r: f32) -> Vec<egui::Pos2> {
+    let mut pts = vec![];
+    for (c, a0) in [
+        (rect.right_top() + vec2(-r, r), -90.0f32),
+        (rect.right_bottom() + vec2(-r, -r), 0.0),
+        (rect.left_bottom() + vec2(r, -r), 90.0),
+        (rect.left_top() + vec2(r, r), 180.0),
+    ] {
+        for i in 0..=6 {
+            let a = (a0 + 15.0 * i as f32).to_radians();
+            pts.push(c + vec2(a.cos(), a.sin()) * r);
         }
     }
-    let mut files: Vec<PathBuf> = std::fs::read_dir(dir)
-        .map(|rd| {
-            rd.flatten()
-                .map(|e| e.path())
-                .filter(|p| p.is_file() && matches!(p.extension().and_then(|e| e.to_str()), Some("c" | "py" | "ino")))
-                .collect()
-        })
-        .unwrap_or_default();
-    files.sort();
-    files.into_iter().next()
+    pts.push(pts[0]);
+    pts
+}
+
+const RED: Color32 = hex(0xc62828);
+const CARD: Color32 = hex(0x1b1b1b);
+const CARD_TOP: Color32 = hex(0x131313);
+const CARD_LINE: Color32 = hex(0x2c2c2c);
+
+/// Primeiro card da galeria: borda tracejada vermelha com "+" e "Novo projeto".
+fn new_card(p: &egui::Painter, rect: Rect, hovered: bool) {
+    if hovered {
+        p.rect_filled(rect, 12.0, RED.gamma_multiply(0.08));
+    }
+    let ink = if hovered { hex(0xe05555) } else { RED };
+    p.extend(egui::Shape::dashed_line(&rounded_outline(rect.shrink(1.0), 11.0), Stroke::new(2.0, ink), 7.0, 5.0));
+    let c = rect.center() - vec2(0.0, 14.0);
+    p.line_segment([c - vec2(0.0, 13.0), c + vec2(0.0, 13.0)], Stroke::new(2.2, ink));
+    p.line_segment([c - vec2(13.0, 0.0), c + vec2(13.0, 0.0)], Stroke::new(2.2, ink));
+    p.text(rect.center() + vec2(0.0, 22.0), egui::Align2::CENTER_CENTER, "Novo projeto", FontId::proportional(15.0), ink);
+}
+
+/// Card de um projeto: começo do código, selo da placa, ícone do .alf, nome, data, placa e linguagem.
+fn project_card(ui: &egui::Ui, rect: Rect, hovered: bool, it: &SketchItem, alf: &egui::TextureHandle) {
+    use egui::CornerRadius;
+    let p = ui.painter();
+    p.rect_filled(rect, 12.0, CARD);
+    let top = Rect::from_min_max(rect.min, pos2(rect.max.x, rect.min.y + 132.0));
+    p.rect_filled(top, CornerRadius { nw: 12, ne: 12, sw: 0, se: 0 }, CARD_TOP);
+    let clip = p.with_clip_rect(Rect::from_min_max(top.min + vec2(1.0, 1.0), pos2(top.max.x - 10.0, top.max.y - 1.0)));
+    let font = FontId::monospace(10.5);
+    if it.preview.is_empty() {
+        clip.text(top.center(), egui::Align2::CENTER_CENTER, if it.main.is_some() { "Arquivo vazio" } else { "Sem código ainda" }, FontId::proportional(12.0), TEXT_66);
+    }
+    for (n, line) in it.preview.iter().enumerate() {
+        let y = top.min.y + 12.0 + n as f32 * 14.5;
+        clip.text(pos2(top.min.x + 22.0, y), egui::Align2::RIGHT_TOP, (n + 1).to_string(), font.clone(), hex(0x3c3c3c));
+        let mut job = LayoutJob::default();
+        for (c, color) in line.chars().zip(alpha_ide::familia::splash::colors(line)).take(60) {
+            job.append(&c.to_string(), 0.0, egui::TextFormat::simple(font.clone(), color.gamma_multiply(0.85)));
+        }
+        clip.galley(pos2(top.min.x + 30.0, y), clip.layout_job(job), TEXT_BB);
+    }
+    // Selo da placa no canto do código
+    if !it.board.is_empty() {
+        let g = p.layout_no_wrap(it.board.clone(), FontId::proportional(10.5), hex(0xf0b4b4));
+        let chip = Rect::from_min_size(pos2(top.max.x - g.size().x - 22.0, top.max.y - 26.0), vec2(g.size().x + 14.0, 18.0));
+        p.rect(chip, 9.0, hex(0x2a1414), Stroke::new(1.0, hex(0x6b1f1f)), egui::StrokeKind::Inside);
+        p.galley(pos2(chip.min.x + 7.0, chip.center().y - g.size().y / 2.0), g, hex(0xf0b4b4));
+    }
+    p.line_segment([pos2(rect.min.x, top.max.y), pos2(rect.max.x, top.max.y)], Stroke::new(1.0, CARD_LINE));
+    p.rect_stroke(rect, 12.0, Stroke::new(1.0, if hovered { RED } else { CARD_LINE }), egui::StrokeKind::Inside);
+    // Ícone do .alf, nome e informações
+    p.image(alf.id(), Rect::from_min_size(pos2(rect.min.x + 12.0, top.max.y + 13.0), vec2(24.0, 24.0)), Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+    let tw = rect.width() - 58.0;
+    let nf = FontId::proportional(14.0);
+    let name = look::elide(ui, &it.name, &nf, tw);
+    let mut info = vec![when_text(it.modified)];
+    if !it.board.is_empty() {
+        info.push(it.board.clone());
+    }
+    if !it.lang.is_empty() {
+        info.push(it.lang.clone());
+    }
+    let inf = FontId::proportional(11.5);
+    let info = look::elide(ui, &info.join(" · "), &inf, rect.width() - 28.0);
+    p.text(pos2(rect.min.x + 44.0, top.max.y + 25.0), egui::Align2::LEFT_CENTER, name, nf, hex(0xeeeeee));
+    p.text(pos2(rect.min.x + 14.0, top.max.y + 49.0), egui::Align2::LEFT_CENTER, info, inf, TEXT_99);
 }
 
 fn copy_dir(from: &Path, to: &Path) -> std::io::Result<()> {
@@ -200,6 +305,12 @@ impl AlphaApp {
             look::hline_at(ui.painter(), ui.max_rect(), true, BORDER);
             self.toolbar(ui);
         });
+        if self.update_banner_visible() {
+            egui::Panel::top("atualizacao").exact_size(34.0).show_separator_line(false).frame(egui::Frame::new().fill(hex(0x1d1212))).show(ui, |ui| {
+                look::hline_at(ui.painter(), ui.max_rect(), true, hex(0x3a1c1c));
+                self.update_banner(ui);
+            });
+        }
         egui::Panel::bottom("statusbar").exact_size(22.0).show_separator_line(false).frame(egui::Frame::new().fill(BG_STATUSBAR)).show(ui, |ui| {
             look::hline_at(ui.painter(), ui.max_rect(), false, hex(0x1e1e1e));
             self.status_bar(ui);
@@ -212,18 +323,6 @@ impl AlphaApp {
                 .show_separator_line(false)
                 .frame(egui::Frame::new().fill(BG_BOTTOM))
                 .show(ui, |ui| self.bottom_panel(ui));
-        }
-        if self.show_sidebar {
-            egui::Panel::left("sidebar")
-                .resizable(true)
-                .default_size(260.0)
-                .size_range(240.0..=440.0)
-                .show_separator_line(false)
-                .frame(egui::Frame::new().fill(BG_SIDEBAR))
-                .show(ui, |ui| {
-                    look::vline_at(ui.painter(), ui.max_rect(), true, BORDER_MID);
-                    self.sidebar(ui)
-                });
         }
         if self.ai_open {
             egui::Panel::right("ai_panel")
@@ -264,6 +363,9 @@ impl AlphaApp {
         egui::MenuBar::new().ui(ui, |ui| {
             ui.set_min_height(29.0);
             let t = |s: &str| RichText::new(s).size(12.0);
+            ui.add_space(9.0);
+            ui.add(egui::Image::new(&self.logo_tex).fit_to_exact_size(vec2(16.0, 16.0)));
+            ui.add_space(5.0);
             ui.menu_button(t("Arquivo"), |ui| {
                 look::menu_style(ui);
                 self.menu_arquivo(ui);
@@ -289,6 +391,18 @@ impl AlphaApp {
             });
             ui.menu_button(t("Ajuda"), |ui| {
                 look::menu_style(ui);
+                if look::menu_item(ui, "Procurar atualizações", "").clicked() {
+                    let ctx = ui.ctx().clone();
+                    self.check_updates(&ctx);
+                    ui.close();
+                }
+                let label = if self.settings.auto_update { "✓ Procurar ao abrir" } else { "    Procurar ao abrir" };
+                if look::menu_item(ui, label, "").clicked() {
+                    self.settings.auto_update = !self.settings.auto_update;
+                    self.settings.save();
+                    ui.close();
+                }
+                ui.separator();
                 if look::menu_item(ui, "Sobre", "").clicked() {
                     self.about_open = true;
                     ui.close();
@@ -300,6 +414,10 @@ impl AlphaApp {
     fn menu_arquivo(&mut self, ui: &mut egui::Ui) {
         if look::menu_item(ui, "Novo Projeto...", "Ctrl+N").clicked() {
             self.open_wizard();
+            ui.close();
+        }
+        if look::menu_item(ui, "Seus projetos", "Ctrl+B").clicked() {
+            self.gallery_open = !self.docs.is_empty();
             ui.close();
         }
         ui.separator();
@@ -440,9 +558,13 @@ impl AlphaApp {
         }
         // Acréscimos da versão em Rust.
         ui.separator();
-        if look::menu_item(ui, "Cardputer (USB-C)", "Ctrl+Shift+K").clicked() {
+        if self.cardputer_visible() && look::menu_item(ui, "Cardputer (USB-C)", "Ctrl+Shift+K").clicked() {
             self.show_bottom = true;
             self.bottom_tab = BottomTab::Cardputer;
+            ui.close();
+        }
+        if look::menu_item(ui, terminal_button_label(), "").clicked() {
+            self.open_project_terminal();
             ui.close();
         }
         if look::menu_item(ui, "Log da IDE", "").clicked() {
@@ -694,159 +816,12 @@ impl AlphaApp {
         });
     }
 
-    // ───────────────────────────── Lateral: Sketchbook (sidebar.py, sketchbook_panel.py) ─────────────────────────────
-
-    fn sidebar(&mut self, ui: &mut egui::Ui) {
-        let full = ui.max_rect();
-        let w = full.width();
-        ui.spacing_mut().item_spacing = Vec2::ZERO;
-        // Cabeçalho com a aba SKETCHBOOK
-        let (hdr, _) = ui.allocate_exact_size(vec2(w, 36.0), Sense::hover());
-        let p = ui.painter();
-        p.rect_filled(hdr, 0.0, BG_SIDEBAR_HDR);
-        look::hline_at(p, hdr, true, BORDER_MID);
-        let g = p.layout_no_wrap("SKETCHBOOK".into(), FontId::proportional(11.0), hex(0xeeeeee));
-        let tab = Rect::from_min_size(pos2(hdr.min.x + 4.0, hdr.max.y - 29.0), vec2(g.size().x + 20.0, 28.0));
-        p.galley(pos2(tab.min.x + 10.0, tab.center().y - g.size().y / 2.0), g, hex(0xeeeeee));
-        p.rect_filled(Rect::from_min_max(pos2(tab.min.x, tab.max.y - 1.0), pos2(tab.max.x, tab.max.y + 1.0)), 0.0, look::ACCENT_LIGHT);
-
-        let refresh = self.sketch_cache.as_ref().is_none_or(|(t, _)| t.elapsed() > Duration::from_secs(3));
-        if refresh {
-            self.sketch_cache = Some((Instant::now(), scan_sketchbook()));
-        }
-        let all = self.sketch_cache.as_ref().map(|c| c.1.clone()).unwrap_or_default();
-        let filter = self.sketch_filter.trim().to_lowercase();
-        let items: Vec<SketchItem> = all.into_iter().filter(|i| filter.is_empty() || i.name.to_lowercase().contains(&filter)).collect();
-
-        // Cabeçalho "Projetos  N" + atualizar
-        ui.allocate_ui_with_layout(vec2(w, 34.0), Layout::left_to_right(Align::Center), |ui| {
-            ui.add_space(10.0);
-            ui.label(RichText::new("Projetos").size(12.0).color(TEXT_BB));
-            ui.add_space(4.0);
-            ui.label(RichText::new(items.len().to_string()).size(11.0).color(TEXT_99));
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                ui.add_space(6.0);
-                if look::small_icon_button(ui, Icon::Refresh, "Atualizar projetos").clicked() {
-                    self.sketch_cache = None;
-                }
-            });
-        });
-        // Filtro
-        ui.add_space(2.0);
-        ui.horizontal(|ui| {
-            ui.add_space(10.0);
-            ui.add(
-                TextEdit::singleline(&mut self.sketch_filter)
-                    .hint_text(RichText::new("Filtrar projetos...").color(TEXT_MUTED))
-                    .font(FontId::proportional(12.0))
-                    .text_color(TEXT_DD)
-                    .background_color(hex(0x202020))
-                    .margin(egui::Margin::symmetric(8, 7))
-                    .desired_width(w - 20.0),
-            );
-        });
-        ui.add_space(10.0);
-
-        // Lista
-        let list_h = (ui.available_height() - 51.0).max(40.0);
-        let mut open_item: Option<SketchItem> = None;
-        let mut action: Option<(u8, SketchItem)> = None;
-        egui::ScrollArea::vertical().id_salt("sketchbook").max_height(list_h).min_scrolled_height(list_h).auto_shrink([false, false]).show(ui, |ui| {
-            if items.is_empty() {
-                ui.add_space(16.0);
-                ui.vertical_centered(|ui| {
-                    let t = if filter.is_empty() { "Nenhum projeto nesta pasta" } else { "Nenhum projeto encontrado" };
-                    ui.label(RichText::new(t).size(12.0).color(TEXT_99));
-                });
-            }
-            let lw = ui.available_width();
-            for it in &items {
-                let (rect, resp) = ui.allocate_exact_size(vec2(lw, 54.0), Sense::click());
-                let sel = self.sketch_sel.as_ref() == Some(&it.path);
-                let p = ui.painter();
-                let bg = if sel {
-                    hex(0x29333d)
-                } else if resp.hovered() {
-                    hex(0x222222)
-                } else {
-                    BG_SIDEBAR
-                };
-                p.rect_filled(rect, 0.0, bg);
-                if sel {
-                    p.rect_filled(Rect::from_min_size(rect.min, vec2(2.0, rect.height())), 0.0, look::ACCENT_LIGHT);
-                }
-                look::paint_icon(ui, Icon::OpenFile, Rect::from_min_size(rect.min + vec2(10.0, 11.0), Vec2::splat(18.0)));
-                let nf = FontId::proportional(13.3);
-                let df = FontId::proportional(10.7);
-                let tw = rect.width() - 48.0;
-                let name = look::elide(ui, &it.name, &nf, tw);
-                let detail = look::elide(ui, &it.detail, &df, tw);
-                let p = ui.painter();
-                p.text(pos2(rect.min.x + 38.0, rect.min.y + 17.0), egui::Align2::LEFT_CENTER, name, nf, if sel { hex(0xeeeeee) } else { TEXT_MAIN });
-                p.text(pos2(rect.min.x + 38.0, rect.min.y + 37.0), egui::Align2::LEFT_CENTER, detail, df, hex(0x9ba8b3));
-                let resp = resp.on_hover_text(format!("{}\n{}\nAtualizado: {}\n{}", it.name, it.detail, it.updated, it.path.display()));
-                if resp.clicked() {
-                    self.sketch_sel = Some(it.path.clone());
-                }
-                if resp.double_clicked() {
-                    open_item = Some(it.clone());
-                }
-                resp.context_menu(|ui| {
-                    look::menu_style(ui);
-                    if look::menu_item(ui, "Abrir", "").clicked() {
-                        action = Some((0, it.clone()));
-                        ui.close();
-                    }
-                    if look::menu_item(ui, "Duplicar pasta", "").clicked() {
-                        action = Some((1, it.clone()));
-                        ui.close();
-                    }
-                    ui.separator();
-                    if look::menu_item(ui, "Excluir pasta inteira", "").clicked() {
-                        action = Some((2, it.clone()));
-                        ui.close();
-                    }
-                });
-            }
-        });
-        match action {
-            Some((0, it)) => open_item = Some(it),
-            Some((1, it)) => {
-                let dest = it.path.with_file_name(format!("{}_copia", it.name));
-                match copy_dir(&it.path, &dest) {
-                    Ok(_) => self.log(format!("Pasta duplicada: {}", dest.display()), Kind::Ok),
-                    Err(e) => self.log(format!("Não consegui duplicar {}: {e}", it.name), Kind::Err),
-                }
-                self.sketch_cache = None;
-            }
-            Some((_, it)) => self.confirm = Some(Confirm::DeleteProject(it.path)),
-            None => {}
-        }
-        if let Some(it) = open_item {
-            self.open_project(&it);
-        }
-
-        // Rodapé: abrir o terminal do sistema na pasta do projeto
-        let (line, _) = ui.allocate_exact_size(vec2(w, 1.0), Sense::hover());
-        ui.painter().rect_filled(line, 0.0, BORDER_MID);
-        let (area, _) = ui.allocate_exact_size(vec2(w, 50.0), Sense::hover());
-        let brect = Rect::from_min_max(area.min + vec2(10.0, 9.0), area.max - vec2(10.0, 9.0));
-        let resp = ui.interact(brect, ui.scope_id().with("open_shell"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
-        let p = ui.painter();
-        let (fill, border) = if resp.hovered() { (hex(0x252525), ACCENT) } else { (hex(0x1e1e1e), BORDER) };
-        p.rect(brect, 4.0, fill, Stroke::new(1.0, border), egui::StrokeKind::Inside);
-        look::paint_icon(ui, Icon::Terminal, Rect::from_min_size(pos2(brect.min.x + 10.0, brect.center().y - 9.0), Vec2::splat(18.0)));
-        ui.painter().text(pos2(brect.min.x + 36.0, brect.center().y), egui::Align2::LEFT_CENTER, terminal_button_label(), FontId::monospace(12.0), TEXT_BB);
-        if resp.clicked() {
-            let dir = self.sketch_sel.clone().or_else(|| self.settings.project_dir.clone()).unwrap_or_else(paths::projects_root);
-            if let Err(e) = open_system_terminal(&dir) {
-                self.log(format!("Não consegui abrir o terminal: {e}"), Kind::Err);
-            }
-        }
-    }
+    // ───────────────────────────── Projetos ─────────────────────────────
 
     fn open_project(&mut self, it: &SketchItem) {
         self.sketch_sel = Some(it.path.clone());
+        // Projeto antigo (só alphaide.json) ganha o .alf ao ser aberto.
+        project::ensure_alf(&it.path);
         if let Some(m) = project::read_meta(&it.path) {
             if !m.placa.is_empty() && boards::BOARDS.iter().any(|b| b.id == m.placa) {
                 self.settings.board_id = m.placa;
@@ -862,8 +837,8 @@ impl AlphaApp {
     // ───────────────────────────── Área central ─────────────────────────────
 
     fn central(&mut self, ui: &mut egui::Ui) {
-        if self.docs.is_empty() {
-            self.welcome(ui);
+        if self.docs.is_empty() || self.gallery_open {
+            self.gallery(ui);
             return;
         }
         ui.spacing_mut().item_spacing = Vec2::ZERO;
@@ -888,62 +863,150 @@ impl AlphaApp {
         self.editor(ui, is_hex);
     }
 
-    fn welcome(&mut self, ui: &mut egui::Ui) {
+    /// Tela de início em galeria de cards, como no PneumaCAD e no EletroSim: "Novo projeto" e um card
+    /// por projeto da pasta de projetos, com o começo do código e a placa.
+    fn gallery(&mut self, ui: &mut egui::Ui) {
         let area = ui.max_rect();
         ui.painter().rect_filled(area, 0.0, BG_APP);
-        let recents: Vec<PathBuf> = self.settings.recents.iter().filter(|p| p.exists()).take(8).cloned().collect();
-        let mut h = 41.0 + 6.0 + 15.0 + 44.0 + 46.0 + 10.0 + 42.0;
-        if !recents.is_empty() {
-            h += 40.0 + 14.0 + 6.0 + recents.len() as f32 * 30.0;
+        let refresh = self.sketch_cache.as_ref().is_none_or(|(t, _)| t.elapsed() > Duration::from_secs(3));
+        if refresh {
+            self.sketch_cache = Some((Instant::now(), scan_sketchbook()));
         }
-        let col = Rect::from_center_size(area.center(), vec2(440.0_f32.min(area.width() - 20.0), h));
-        let mut open_recent = None;
-        ui.scope_builder(UiBuilder::new().max_rect(col).layout(Layout::top_down(Align::Center)), |ui| {
-            ui.spacing_mut().item_spacing = Vec2::ZERO;
-            let w = ui.available_width();
-            ui.label(RichText::new("Alpha IDE").font(look::bold(34.0)).color(ACCENT));
-            ui.add_space(6.0);
-            ui.label(RichText::new("ESP32  ·  Pico  ·  Arduino  ·  PIC18").size(12.0).color(hex(0x3a3a3a)));
-            ui.add_space(44.0);
-            let hov_new = ui.rect_contains_pointer(Rect::from_min_size(ui.cursor().min, vec2(w, 46.0)));
-            if look::color_button(ui, "＋  Novo Projeto", look::bold(14.0), Color32::WHITE, vec2(w, 46.0), ACCENT, hex(0x8a1a1a), 6.0, Stroke::NONE).clicked() {
-                self.open_wizard();
-            }
-            let _ = hov_new;
-            ui.add_space(10.0);
-            let r = Rect::from_min_size(ui.cursor().min, vec2(w, 42.0));
-            let hov = ui.rect_contains_pointer(r);
-            let (tc, bc) = if hov { (TEXT_DD, hex(0x555555)) } else { (hex(0xaaaaaa), hex(0x333333)) };
-            if look::color_button(ui, "📂  Abrir Projeto...", FontId::proportional(13.0), tc, vec2(w, 42.0), hex(0x1e1e1e), hex(0x252525), 6.0, Stroke::new(1.0, bc)).clicked() {
-                self.open_dialog();
-            }
-            if !recents.is_empty() {
-                ui.add_space(40.0);
-                ui.with_layout(Layout::top_down(Align::Min), |ui| {
-                    ui.label(RichText::new("PROJETOS RECENTES").size(10.0).color(hex(0x333333)));
-                    ui.add_space(6.0);
-                    for p in &recents {
-                        let parent = p.parent().map(|x| x.display().to_string()).unwrap_or_default();
-                        let txt = format!("  {}  —  {}", p.file_name().unwrap_or_default().to_string_lossy(), parent);
-                        let (r, resp) = ui.allocate_exact_size(vec2(w, 28.0), Sense::click());
-                        let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
-                        let (fg, bg) = if resp.hovered() { (ACCENT, Some(hex(0x111111))) } else { (TEXT_MUTED, None) };
-                        if let Some(bg) = bg {
-                            ui.painter().rect_filled(r, 3.0, bg);
-                        }
-                        let font = FontId::monospace(11.0);
-                        let t = look::elide(ui, &txt, &font, r.width() - 8.0);
-                        ui.painter().text(pos2(r.min.x, r.center().y), egui::Align2::LEFT_CENTER, t, font, fg);
-                        if resp.clicked() {
-                            open_recent = Some(p.clone());
-                        }
-                        ui.add_space(2.0);
+        let all = self.sketch_cache.as_ref().map(|c| c.1.clone()).unwrap_or_default();
+        let filter = self.sketch_filter.trim().to_lowercase();
+        let items: Vec<SketchItem> = all.iter().filter(|i| filter.is_empty() || i.name.to_lowercase().contains(&filter) || i.board.to_lowercase().contains(&filter)).cloned().collect();
+        let logo = self.logo_tex.clone();
+        let alf = self.alf_tex.clone();
+        let mut open: Option<SketchItem> = None;
+        let mut action: Option<(u8, SketchItem)> = None;
+        let inner = area.shrink2(vec2(36.0, 28.0));
+        ui.scope_builder(UiBuilder::new().max_rect(inner).layout(Layout::top_down(Align::Min)), |ui| {
+            ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
+            // Cabeçalho: logo, título, busca e "Abrir arquivo…"
+            ui.allocate_ui_with_layout(vec2(ui.available_width(), 44.0), Layout::left_to_right(Align::Center), |ui| {
+                ui.spacing_mut().item_spacing.x = 14.0;
+                ui.add(egui::Image::new(&logo).fit_to_exact_size(vec2(40.0, 40.0)));
+                ui.label(RichText::new("Seus projetos").font(look::bold(24.0)).color(hex(0xeeeeee)));
+                if !self.docs.is_empty() {
+                    let back = ui.add(egui::Button::new(RichText::new("‹ Voltar ao código").size(12.5).color(TEXT_BB)).fill(Color32::TRANSPARENT).stroke(Stroke::NONE));
+                    if back.on_hover_text("Ctrl+B").clicked() {
+                        self.gallery_open = false;
                     }
+                }
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let b = ui.add(
+                        egui::Button::new(RichText::new("Abrir arquivo…").size(13.0).color(TEXT_DD))
+                            .fill(hex(0x1e1e1e))
+                            .stroke(Stroke::new(1.0, hex(0x333333)))
+                            .corner_radius(8.0)
+                            .min_size(vec2(0.0, 36.0)),
+                    );
+                    if b.on_hover_text("Projetos .alf e arquivos de código (Ctrl+O)").clicked() {
+                        self.open_dialog();
+                    }
+                    egui::Frame::new().fill(hex(0x161616)).stroke(Stroke::new(1.0, hex(0x333333))).corner_radius(8.0).inner_margin(egui::Margin::symmetric(10, 8)).show(ui, |ui| {
+                        ui.set_width(278.0);
+                        ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                            ui.spacing_mut().item_spacing.x = 0.0;
+                            let (r, _) = ui.allocate_exact_size(vec2(15.0, 15.0), Sense::hover());
+                            let c = r.center() - vec2(1.5, 1.5);
+                            ui.painter().circle_stroke(c, 5.0, Stroke::new(1.6, TEXT_99));
+                            ui.painter().line_segment([c + vec2(3.6, 3.6), c + vec2(7.0, 7.0)], Stroke::new(1.6, TEXT_99));
+                            ui.add_space(8.0);
+                            ui.add(
+                                TextEdit::singleline(&mut self.sketch_filter)
+                                    .hint_text(RichText::new("Procurar projeto").color(TEXT_66))
+                                    .font(FontId::proportional(13.0))
+                                    .text_color(TEXT_DD)
+                                    .frame(egui::Frame::NONE)
+                                    .desired_width(f32::INFINITY),
+                            );
+                        });
+                    });
                 });
-            }
+            });
+            ui.add_space(22.0);
+            // Grade de até 4 colunas, cards de 196 px
+            const GAP: f32 = 18.0;
+            const CARD_H: f32 = 196.0;
+            egui::ScrollArea::vertical().id_salt("galeria").auto_shrink([false, false]).show(ui, |ui| {
+                let avail = ui.available_width() - 12.0;
+                let cols = (((avail + GAP) / (210.0 + GAP)).floor() as usize).clamp(1, 4);
+                let card_w = (avail - GAP * (cols as f32 - 1.0)) / cols as f32;
+                let total = items.len() + 1;
+                for row in 0..total.div_ceil(cols) {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = GAP;
+                        for i in row * cols..((row + 1) * cols).min(total) {
+                            let (rect, resp) = ui.allocate_exact_size(vec2(card_w, CARD_H), Sense::click());
+                            let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+                            if i == 0 {
+                                new_card(ui.painter(), rect, resp.hovered());
+                                if resp.on_hover_text("Escolher placa e linguagem (Ctrl+N)").clicked() {
+                                    self.open_wizard();
+                                }
+                                continue;
+                            }
+                            let it = &items[i - 1];
+                            project_card(ui, rect, resp.hovered(), it, &alf);
+                            let resp = resp.on_hover_text(it.path.display().to_string());
+                            if resp.clicked() {
+                                open = Some(it.clone());
+                            }
+                            resp.context_menu(|ui| {
+                                look::menu_style(ui);
+                                for (k, label) in [(0u8, "Abrir"), (1, "Duplicar pasta"), (3, "Abrir terminal na pasta")] {
+                                    if look::menu_item(ui, label, "").clicked() {
+                                        action = Some((k, it.clone()));
+                                        ui.close();
+                                    }
+                                }
+                                ui.separator();
+                                if look::menu_item(ui, "Excluir pasta inteira", "").clicked() {
+                                    action = Some((2, it.clone()));
+                                    ui.close();
+                                }
+                            });
+                        }
+                    });
+                    ui.add_space(GAP);
+                }
+                if items.is_empty() && !all.is_empty() {
+                    ui.label(RichText::new("Nenhum projeto com esse nome.").size(12.5).color(TEXT_99));
+                } else if all.is_empty() {
+                    ui.label(RichText::new(format!("Os projetos criados aqui ficam em {} e aparecem nesta tela.", paths::projects_root().display())).size(12.5).color(TEXT_99));
+                }
+            });
         });
-        if let Some(p) = open_recent {
-            self.open_path(&p);
+        match action {
+            Some((0, it)) => open = Some(it),
+            Some((1, it)) => {
+                let dest = it.path.with_file_name(format!("{}_copia", it.name));
+                match copy_dir(&it.path, &dest) {
+                    Ok(_) => self.log(format!("Pasta duplicada: {}", dest.display()), Kind::Ok),
+                    Err(e) => self.log(format!("Não consegui duplicar {}: {e}", it.name), Kind::Err),
+                }
+                self.sketch_cache = None;
+            }
+            Some((3, it)) => {
+                if let Err(e) = open_system_terminal(&it.path) {
+                    self.log(format!("Não consegui abrir o terminal: {e}"), Kind::Err);
+                }
+            }
+            Some((_, it)) => self.confirm = Some(Confirm::DeleteProject(it.path)),
+            None => {}
+        }
+        if let Some(it) = open {
+            self.gallery_open = false;
+            self.open_project(&it);
+        }
+    }
+
+    /// Abre o terminal do sistema na pasta do projeto atual (antes ficava no rodapé do Sketchbook).
+    pub(super) fn open_project_terminal(&mut self) {
+        let dir = self.settings.project_dir.clone().or_else(|| self.sketch_sel.clone()).unwrap_or_else(paths::projects_root);
+        if let Err(e) = open_system_terminal(&dir) {
+            self.log(format!("Não consegui abrir o terminal: {e}"), Kind::Err);
         }
     }
 
@@ -1214,6 +1277,10 @@ impl AlphaApp {
         let (tabs_r, _) = ui.allocate_exact_size(vec2(full.width(), 24.0), Sense::hover());
         ui.painter().rect_filled(tabs_r, 0.0, hex(0x111111));
         look::hline_at(ui.painter(), tabs_r, true, hex(0x1e1e1e));
+        let show_cp = self.cardputer_visible();
+        if !show_cp && self.bottom_tab == BottomTab::Cardputer {
+            self.bottom_tab = BottomTab::Terminal;
+        }
         ui.scope_builder(UiBuilder::new().max_rect(tabs_r).layout(Layout::left_to_right(Align::Center)), |ui| {
             ui.spacing_mut().item_spacing.x = 0.0;
             for (t, label) in [
@@ -1224,6 +1291,9 @@ impl AlphaApp {
                 (BottomTab::Cardputer, "Cardputer"),
                 (BottomTab::Log, "Log"),
             ] {
+                if t == BottomTab::Cardputer && !show_cp {
+                    continue;
+                }
                 if look::underline_tab(ui, label, self.bottom_tab == t, 24.0, 13.0, 11.0, TEXT_BB, TEXT_MUTED, ACCENT, 1.5).clicked() {
                     self.bottom_tab = t;
                 }

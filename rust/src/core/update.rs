@@ -1,0 +1,339 @@
+//! Atualização automática pelo GitHub Releases, no mesmo esquema do PneumaCAD e do EletroSim.
+//!
+//! A cada abertura (no máximo uma vez a cada 6 horas) a cópia instalada consulta as versões
+//! publicadas no repositório `REPO`. Uma versão com tag `vX.Y.Z` maior que a atual, que traga o
+//! instalador `AlphaIDE-setup-x64.exe`, aparece numa faixa no topo. Ao aceitar, o instalador é
+//! baixado, conferido (tamanho e SHA-256 informados pelo GitHub) e executado em modo silencioso;
+//! ele fecha a IDE, instala por cima e abre a Alpha IDE de novo.
+//! Sem rede, sem versões, sem repositório configurado ou com o repositório privado, nada aparece:
+//! só fica no registro.
+use serde_json::Value;
+use sha2::{Digest, Sha256};
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+
+/// Repositório de onde vêm as versões ("dono/nome"). Vazio até o Felipe escolher o repositório
+/// das atualizações: enquanto estiver vazio, a IDE não procura nada.
+pub const REPO: &str = "";
+pub const TAG_PREFIX: &str = "v";
+pub const ASSET: &str = "AlphaIDE-setup-x64.exe";
+/// Nome do desinstalador que o instalador põe ao lado do executável.
+pub const UNINSTALLER: &str = "Desinstalar.exe";
+pub const CHECK_INTERVAL_S: i64 = 6 * 3600;
+const MAX_ASSET_BYTES: u64 = 300_000_000;
+const USER_AGENT: &str = concat!("AlphaIDE/", env!("CARGO_PKG_VERSION"), " (atualizador)");
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Release {
+    pub version: String,
+    pub page: String,
+    pub asset_url: String,
+    pub size: u64,
+    pub sha256: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum State {
+    Idle,
+    Checking,
+    UpToDate,
+    Available(Release),
+    Downloading { done: u64, total: u64 },
+    /// Instalador baixado e conferido, pronto para executar.
+    Ready(PathBuf),
+    Failed(String),
+}
+
+/// Estado compartilhado entre a interface e a linha de execução da rede.
+#[derive(Clone)]
+pub struct Updater {
+    state: Arc<Mutex<State>>,
+    /// Verdadeiro quando a pessoa pediu a busca (mostra "já está atualizado" e erros).
+    pub manual: bool,
+    pub dismissed: bool,
+}
+
+impl Default for Updater {
+    fn default() -> Self {
+        Updater { state: Arc::new(Mutex::new(State::Idle)), manual: false, dismissed: false }
+    }
+}
+
+impl Updater {
+    pub fn state(&self) -> State {
+        self.state.lock().map(|s| s.clone()).unwrap_or(State::Idle)
+    }
+
+    fn set(&self, s: State) {
+        if let Ok(mut g) = self.state.lock() {
+            *g = s;
+        }
+    }
+
+    pub fn busy(&self) -> bool {
+        matches!(self.state(), State::Checking | State::Downloading { .. })
+    }
+
+    /// Consulta as versões em segundo plano; `repaint` acorda a interface ao terminar.
+    pub fn check(&mut self, manual: bool, repaint: impl Fn() + Send + 'static) {
+        if self.busy() {
+            return;
+        }
+        self.manual = manual;
+        self.dismissed = false;
+        self.set(State::Checking);
+        let me = self.clone();
+        std::thread::spawn(move || {
+            let result = fetch_latest();
+            let state = match result {
+                Ok(Some(r)) => {
+                    log::info!(target: "alpha_ide::atualizacao", "Versão {} disponível", r.version);
+                    State::Available(r)
+                }
+                Ok(None) => {
+                    log::info!(target: "alpha_ide::atualizacao", "Nenhuma versão mais nova que {}", env!("CARGO_PKG_VERSION"));
+                    State::UpToDate
+                }
+                Err(e) => {
+                    log::warn!(target: "alpha_ide::atualizacao", "Não foi possível procurar atualizações: {e}");
+                    State::Failed(e)
+                }
+            };
+            me.set(state);
+            repaint();
+        });
+    }
+
+    /// Baixa e confere o instalador da versão escolhida.
+    pub fn download(&mut self, release: Release, repaint: impl Fn() + Send + 'static) {
+        if self.busy() {
+            return;
+        }
+        self.set(State::Downloading { done: 0, total: release.size });
+        let me = self.clone();
+        std::thread::spawn(move || {
+            let progress = {
+                let me = me.clone();
+                move |done: u64, total: u64| me.set(State::Downloading { done, total })
+            };
+            let state = match download_to(&release, &std::env::temp_dir().join("AlphaIDE-atualizacao"), &progress, &repaint) {
+                Ok(path) => {
+                    log::info!(target: "alpha_ide::atualizacao", "Instalador {} baixado e conferido", release.version);
+                    State::Ready(path)
+                }
+                Err(e) => {
+                    log::error!(target: "alpha_ide::atualizacao", "Falha ao baixar a atualização: {e}");
+                    State::Failed(e)
+                }
+            };
+            me.set(state);
+            repaint();
+        });
+    }
+
+    pub fn reset(&mut self) {
+        self.set(State::Idle);
+        self.manual = false;
+    }
+}
+
+/// Esta cópia foi instalada pelo instalador (há o desinstalador ao lado)?
+pub fn is_installed() -> bool {
+    std::env::current_exe().ok().and_then(|p| p.parent().map(|d| d.join(UNINSTALLER).is_file())).unwrap_or(false)
+}
+
+/// Executa o instalador em modo silencioso; ele espera o app fechar e o reabre no fim.
+pub fn run_installer(path: &Path) -> Result<(), String> {
+    if !cfg!(windows) {
+        return Err("A instalação automática só existe no Windows.".into());
+    }
+    std::process::Command::new(path)
+        .args(["/S", "/RELAUNCH"])
+        .spawn()
+        .map(|_| ())
+        .map_err(|e| format!("Não foi possível iniciar o instalador: {e}"))
+}
+
+/// (maior, menor, correção) de "1.2.3" ou "v1.2.3".
+pub fn parse_version(text: &str) -> Option<(u64, u64, u64)> {
+    let t = text.trim_start_matches('v');
+    let core = t.split(['-', '+']).next()?;
+    let mut parts = core.split('.').map(|p| p.parse::<u64>().ok());
+    let v = (parts.next()??, parts.next().unwrap_or(Some(0))?, parts.next().unwrap_or(Some(0))?);
+    parts.next().is_none().then_some(v)
+}
+
+/// Escolhe, na lista da API do GitHub, a versão mais nova que `current` com o instalador.
+pub fn pick_release(list: &Value, current: &str) -> Option<Release> {
+    pick_release_from(list, current, REPO)
+}
+
+/// O mesmo que `pick_release`, para um repositório dado (usado nos testes).
+pub fn pick_release_from(list: &Value, current: &str, repo: &str) -> Option<Release> {
+    if repo.is_empty() {
+        return None;
+    }
+    let now = parse_version(current)?;
+    // O GitHub pode devolver o nome do repositório com outra caixa; compara sem diferenciar.
+    let prefix = format!("https://github.com/{repo}/releases/download/").to_ascii_lowercase();
+    let page_prefix = format!("https://github.com/{repo}/").to_ascii_lowercase();
+    let mut best: Option<((u64, u64, u64), Release)> = None;
+    for r in list.as_array()? {
+        if r["draft"].as_bool().unwrap_or(true) || r["prerelease"].as_bool().unwrap_or(true) {
+            continue;
+        }
+        let Some(tag) = r["tag_name"].as_str().filter(|t| t.starts_with(TAG_PREFIX)) else { continue };
+        let Some(v) = parse_version(tag) else { continue };
+        if v <= now || best.as_ref().is_some_and(|(b, _)| v <= *b) {
+            continue;
+        }
+        let Some(asset) = r["assets"].as_array().and_then(|a| a.iter().find(|x| x["name"] == ASSET)) else { continue };
+        let Some(url) = asset["browser_download_url"].as_str().filter(|u| u.to_ascii_lowercase().starts_with(&prefix)) else { continue };
+        let size = asset["size"].as_u64().unwrap_or(0);
+        if size == 0 || size > MAX_ASSET_BYTES {
+            continue;
+        }
+        let sha256 = asset["digest"]
+            .as_str()
+            .and_then(|d| d.strip_prefix("sha256:"))
+            .filter(|h| h.len() == 64 && h.chars().all(|c| c.is_ascii_hexdigit()))
+            .map(|h| h.to_ascii_lowercase());
+        let page = r["html_url"].as_str().filter(|u| u.to_ascii_lowercase().starts_with(&page_prefix)).unwrap_or("").to_string();
+        best = Some((v, Release { version: format!("{}.{}.{}", v.0, v.1, v.2), page, asset_url: url.to_string(), size, sha256 }));
+    }
+    best.map(|(_, r)| r)
+}
+
+fn agent() -> ureq::Agent {
+    ureq::Agent::config_builder()
+        .timeout_global(Some(std::time::Duration::from_secs(20)))
+        .user_agent(USER_AGENT)
+        .build()
+        .into()
+}
+
+/// O repositório das atualizações já foi escolhido?
+pub fn configured() -> bool {
+    !REPO.is_empty()
+}
+
+fn fetch_latest() -> Result<Option<Release>, String> {
+    if !configured() {
+        return Err("o repositório das atualizações ainda não foi configurado.".into());
+    }
+    let url = format!("https://api.github.com/repos/{REPO}/releases?per_page=30");
+    let mut resp = agent()
+        .get(&url)
+        .header("Accept", "application/vnd.github+json")
+        .header("X-GitHub-Api-Version", "2022-11-28")
+        .call()
+        .map_err(|e| match e {
+            ureq::Error::StatusCode(404) => "o repositório é privado ou não foi encontrado; as versões não são públicas.".to_string(),
+            ureq::Error::StatusCode(403) | ureq::Error::StatusCode(429) => "o GitHub limitou as consultas; tente mais tarde.".to_string(),
+            other => format!("sem conexão com o GitHub ({other})."),
+        })?;
+    let text = resp.body_mut().with_config().limit(5_000_000).read_to_string().map_err(|e| format!("resposta inválida do GitHub ({e})."))?;
+    let list: Value = serde_json::from_str(&text).map_err(|_| "resposta inválida do GitHub.".to_string())?;
+    Ok(pick_release(&list, env!("CARGO_PKG_VERSION")))
+}
+
+fn download_to(release: &Release, dir: &Path, progress: &dyn Fn(u64, u64), repaint: &dyn Fn()) -> Result<PathBuf, String> {
+    std::fs::create_dir_all(dir).map_err(|e| format!("não foi possível criar a pasta temporária ({e})."))?;
+    let target = dir.join(format!("AlphaIDE-setup-{}.exe", release.version));
+    let partial = dir.join(format!("AlphaIDE-setup-{}.part", release.version));
+    let mut resp = agent()
+        .get(&release.asset_url)
+        .header("Accept", "application/octet-stream")
+        .config()
+        .timeout_global(Some(std::time::Duration::from_secs(600)))
+        .build()
+        .call()
+        .map_err(|e| format!("falha ao baixar o instalador ({e})."))?;
+    let mut reader = resp.body_mut().with_config().limit(MAX_ASSET_BYTES).reader();
+    let mut file = std::fs::File::create(&partial).map_err(|e| format!("não foi possível gravar o instalador ({e})."))?;
+    let mut hasher = Sha256::new();
+    let mut buf = vec![0u8; 64 * 1024];
+    let mut done = 0u64;
+    let mut last_report = 0u64;
+    loop {
+        let n = reader.read(&mut buf).map_err(|e| format!("a conexão caiu durante o download ({e})."))?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+        file.write_all(&buf[..n]).map_err(|e| format!("não foi possível gravar o instalador ({e})."))?;
+        done += n as u64;
+        if done - last_report > 256 * 1024 {
+            last_report = done;
+            progress(done, release.size);
+            repaint();
+        }
+    }
+    drop(file);
+    let fail = |msg: String| {
+        let _ = std::fs::remove_file(&partial);
+        Err(msg)
+    };
+    if done != release.size {
+        return fail(format!("o instalador veio incompleto ({done} de {} bytes).", release.size));
+    }
+    let hash: String = hasher.finalize().iter().map(|b| format!("{b:02x}")).collect();
+    if let Some(expected) = &release.sha256 {
+        if &hash != expected {
+            return fail("o instalador baixado não confere com o publicado (SHA-256 diferente).".into());
+        }
+    }
+    std::fs::rename(&partial, &target).map_err(|e| format!("não foi possível preparar o instalador ({e})."))?;
+    log::info!(target: "alpha_ide::atualizacao", "SHA-256 do instalador: {hash}");
+    Ok(target)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn versions() {
+        assert_eq!(parse_version("v1.2.3"), Some((1, 2, 3)));
+        assert_eq!(parse_version("0.2"), Some((0, 2, 0)));
+        assert_eq!(parse_version("v2.0.0-beta"), Some((2, 0, 0)));
+        assert_eq!(parse_version("abc"), None);
+        assert_eq!(parse_version("1.2.3.4"), None);
+    }
+
+    #[test]
+    fn picks_newest_stable_release_with_installer() {
+        const R: &str = "felipemsil/Alpha-IDE";
+        let asset = |tag: &str| {
+            json!({"name": ASSET, "size": 1000, "digest": format!("sha256:{}", "a".repeat(64)),
+                   "browser_download_url": format!("https://github.com/felipemsil/alpha-ide/releases/download/{tag}/{ASSET}")})
+        };
+        let rel = |tag: &str, pre: bool, assets: Value| {
+            json!({"tag_name": tag, "draft": false, "prerelease": pre, "html_url": format!("https://github.com/{R}/releases/tag/{tag}"), "assets": assets})
+        };
+        let list = json!([
+            rel("v9.0.0", true, json!([asset("v9.0.0")])),
+            rel("rust-v5.0.0", false, json!([asset("rust-v5.0.0")])),
+            rel("v0.3.0", false, json!([asset("v0.3.0")])),
+            rel("v0.4.0", false, json!([])),
+            rel("v0.2.5", false, json!([asset("v0.2.5")])),
+        ]);
+        let r = pick_release_from(&list, "0.2.0", R).unwrap();
+        assert_eq!(r.version, "0.3.0");
+        assert_eq!(r.sha256.as_deref(), Some("a".repeat(64).as_str()));
+        assert!(r.page.ends_with("/releases/tag/v0.3.0"));
+        assert!(pick_release_from(&list, "0.3.0", R).is_none());
+        // Sem repositório configurado, nada é escolhido.
+        assert!(pick_release_from(&list, "0.2.0", "").is_none());
+        // Link de outro lugar é recusado.
+        let evil = json!([{"tag_name": "v1.0.0", "draft": false, "prerelease": false, "html_url": "",
+            "assets": [{"name": ASSET, "size": 10, "browser_download_url": "https://exemplo.com/x.exe"}]}]);
+        assert!(pick_release_from(&evil, "0.1.0", R).is_none());
+        // Instalador de outro repositório também é recusado.
+        let other = json!([{"tag_name": "v1.0.0", "draft": false, "prerelease": false, "html_url": "",
+            "assets": [{"name": ASSET, "size": 10, "browser_download_url": "https://github.com/felipemsil/PneumaCAD/releases/download/v1.0.0/x.exe"}]}]);
+        assert!(pick_release_from(&other, "0.1.0", R).is_none());
+    }
+}

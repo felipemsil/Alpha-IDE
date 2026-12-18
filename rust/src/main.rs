@@ -13,14 +13,18 @@ fn main() -> eframe::Result<()> {
         log::warn!(target: "alpha_ide", "teste de falha pedido");
         panic!("falha de teste pedida por ALPHA_IDE_TESTE_FALHA");
     }
+    // A janela abre pequena, sem bordas e centralizada com a tela de carregamento; depois o app
+    // devolve as bordas e maximiza (ver `AlphaApp::splash_screen`). F11 alterna tela cheia.
     let options = eframe::NativeOptions {
         viewport: eframe::egui::ViewportBuilder::default()
             .with_title("Alpha IDE")
             .with_app_id("AlphaIDE.App")
-            // Abre maximizada (ocupa a tela, com barra de título); F11 alterna tela cheia.
-            .with_maximized(true)
-            .with_inner_size([1280.0, 800.0])
-            .with_min_inner_size([800.0, 560.0]),
+            .with_icon(alpha_ide::familia::logo::window_icon())
+            .with_decorations(false)
+            .with_resizable(false)
+            .with_inner_size(alpha_ide::familia::splash::SIZE),
+        centered: true,
+        persist_window: false,
         ..Default::default()
     };
     let args: Vec<std::path::PathBuf> = std::env::args().skip(1).map(Into::into).collect();

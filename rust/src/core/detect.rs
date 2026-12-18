@@ -9,6 +9,8 @@ pub struct PortInfo {
     pub name: String,
     pub board_id: Option<&'static str>,
     pub desc: String,
+    /// USB nativo da Espressif (VID 303A): é como o Cardputer aparece.
+    pub esp_native: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Default)]
@@ -31,9 +33,9 @@ pub fn scan_ports() -> Vec<PortInfo> {
                     .map(|k| k.1.to_string())
                     .or(u.product.clone())
                     .unwrap_or_else(|| format!("USB {:04X}:{:04X}", u.vid, u.pid));
-                PortInfo { name: p.port_name, board_id: known.map(|k| k.0), desc }
+                PortInfo { name: p.port_name, board_id: known.map(|k| k.0), desc, esp_native: u.vid == super::cardputer::ESPRESSIF_VID }
             }
-            _ => PortInfo { name: p.port_name, board_id: None, desc: String::new() },
+            _ => PortInfo { name: p.port_name, board_id: None, desc: String::new(), esp_native: false },
         })
         .filter(|p| cfg!(windows) || p.board_id.is_some() || p.name.contains("USB") || p.name.contains("ACM"))
         .collect();

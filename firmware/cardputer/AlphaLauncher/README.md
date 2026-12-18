@@ -2,11 +2,9 @@
 
 Launcher próprio para o M5Stack Cardputer ADV, parte da Alpha IDE.
 
-- **Apps:** o app instalado (ponto vermelho), os `.bin` de `/alpha/apps` e os que
-  chegaram por Bluetooth em `/alpha/inbox` (ponto verde). Enter instala ou abre.
+- **Apps:** o app instalado (ponto vermelho) e os `.bin` de `/alpha/apps`. Enter instala ou abre.
 - **SD:** navega pelo microSD; Enter num `.bin` confere e pergunta antes de instalar.
-- **BLE:** liga o Bluetooth com senha de 6 dígitos na tela, recebe o `.bin` em
-  `/alpha/inbox`, confere o SHA-256 e pergunta se instala.
+- Os programas chegam pelo USB-C, gravados pela Alpha IDE, ou copiados no microSD.
 - Bateria no canto direito, média a cada 5 s; laranja até 20 %, vermelha piscando até 10 %.
 
 ## Como gravar
@@ -17,7 +15,7 @@ Pela Alpha IDE em Rust: aba **Cardputer** → *Instalar dependências* (uma vez)
 Pela linha de comando:
 
 ```
-arduino-cli lib install M5Cardputer NimBLE-Arduino
+arduino-cli lib install M5Cardputer
 arduino-cli compile -b esp32:esp32:m5stack_cardputer --output-dir build firmware/cardputer/AlphaLauncher
 ```
 
@@ -32,16 +30,9 @@ o app continua gravado). Se o app não deixar o USB responder, desligue,
 segure G0 e ligue para entrar no modo de gravação. O gancho no bootloader
 para voltar sozinho é a próxima etapa.
 
-## Protocolo BLE
-
-Serviço `a1fa0001-…`. Controle (escrita): `BEGIN <tamanho> <sha256> <nome.bin>`
-ou `CANCEL`. Dados (escrita sem resposta): pedaços de até MTU−3 bytes.
-Estado (notificação): `READY`, `ACK <bytes>` a cada 16 KB, `DONE <nome>`, `ERR <motivo>`.
-O remetente não manda mais de 16 KB sem receber um `ACK`.
-
 ## Log
 
-O launcher escreve cada evento (partida e motivo, microSD, bateria, BLE, conferência e instalação de apps,
+O launcher escreve cada evento (partida e motivo, microSD, bateria, conferência e instalação de apps,
 erros) na serial USB a 115200 e em `/alpha/logs/launcher.log` no microSD (passando de 256 KB vira
 `launcher.old.log`). Na IDE, aba Cardputer → **Ver log do Cardputer** abre o monitor serial nessa porta.
 Se o Cardputer reiniciou por erro (panic, watchdog ou queda de tensão), o launcher mostra o motivo na tela ao ligar.

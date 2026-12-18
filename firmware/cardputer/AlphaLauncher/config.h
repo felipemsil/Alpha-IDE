@@ -21,16 +21,6 @@
 // Pastas no microSD.
 #define DIR_ROOT  "/alpha"
 #define DIR_APPS  "/alpha/apps"
-#define DIR_INBOX "/alpha/inbox"
-
-// Serviço BLE do Alpha Launcher.
-#define BLE_NAME        "Alpha Launcher"
-#define BLE_SVC_UUID    "a1fa0001-7c3e-4b8e-9a52-5d1e0c0a1f00"
-#define BLE_CTRL_UUID   "a1fa0002-7c3e-4b8e-9a52-5d1e0c0a1f00"
-#define BLE_DATA_UUID   "a1fa0003-7c3e-4b8e-9a52-5d1e0c0a1f00"
-#define BLE_STATE_UUID  "a1fa0004-7c3e-4b8e-9a52-5d1e0c0a1f00"
-#define BLE_ACK_EVERY   (16 * 1024)   // confirma a cada 16 KB
-#define BLE_RX_BUFFER   (24 * 1024)   // buffer entre o BLE e o microSD
 
 // Imagem de app do ESP32-S3.
 #define IMG_MAGIC        0xE9

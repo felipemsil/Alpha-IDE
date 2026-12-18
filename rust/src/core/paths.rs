@@ -16,6 +16,15 @@ pub fn ide_root() -> &'static Path {
             .ok()
             .and_then(|p| p.parent().map(Path::to_path_buf))
             .unwrap_or_else(|| PathBuf::from("."));
+        // Cópia instalada pelo instalador (há o desinstalador ao lado): projetos e bibliotecas
+        // ficam em Documentos\Alpha IDE, fora da pasta do programa.
+        if exe_dir.join("Desinstalar.exe").is_file() {
+            if let Some(docs) = dirs::document_dir().or_else(dirs::home_dir) {
+                let root = docs.join("Alpha IDE");
+                let _ = std::fs::create_dir_all(&root);
+                return root;
+            }
+        }
         let mut dir: Option<&Path> = Some(&exe_dir);
         while let Some(d) = dir {
             if d.join("bibliotecas").is_dir() || d.join("projetos").is_dir() {

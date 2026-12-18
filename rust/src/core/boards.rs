@@ -76,6 +76,8 @@ pub const BOARDS: &[Board] = &[
             langs: &[Lang::C, Lang::Python], micropython: true, fqbn: Some("esp32:esp32:esp32s3") },
     Board { id: "esp32c3", name: "ESP32-C3", chip: "RISC-V", default_lang: Lang::C,
             langs: &[Lang::C, Lang::Python], micropython: true, fqbn: Some("esp32:esp32:esp32c3") },
+    Board { id: "cardputer", name: "M5Stack Cardputer", chip: "ESP32-S3", default_lang: Lang::Ino,
+            langs: &[Lang::Ino], micropython: false, fqbn: Some("esp32:esp32:m5stack_cardputer") },
     Board { id: "arduino_r4_wifi", name: "Arduino UNO R4 WiFi", chip: "RA4M1 + ESP32-S3", default_lang: Lang::C,
             langs: &[Lang::C, Lang::Ino], micropython: false, fqbn: Some("arduino:renesas_uno:unor4wifi") },
     Board { id: "pic18f4550", name: "PIC18F4550", chip: "PIC18F4550", default_lang: Lang::C,
@@ -144,6 +146,7 @@ mod tests {
     fn fqbn_e_mcu() {
         assert_eq!(fqbn_for("esp32s3"), "esp32:esp32:esp32s3");
         assert_eq!(fqbn_for("arduino_r4_wifi"), "arduino:renesas_uno:unor4wifi");
+        assert_eq!(fqbn_for("cardputer"), "esp32:esp32:m5stack_cardputer");
         assert_eq!(fqbn_for("pic18f4550"), "arduino:avr:uno");
         assert_eq!(xc8_mcu("pic18f4550"), "18F4550");
         assert_eq!(lookup_vid_pid(0x1A86, 0x7523).unwrap().0, "esp32");

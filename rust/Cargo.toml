@@ -1,6 +1,6 @@
 [package]
 name = "alpha-ide"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 
 [dependencies]
@@ -18,6 +18,7 @@ rfd = "0.18.0"
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
 serialport = "4.10.1"
+sha2 = "0.10"
 ureq = { version = "3.6", features = ["json"] }
 
 [target.'cfg(windows)'.dependencies]
@@ -26,3 +27,6 @@ windows-sys = { version = "0.60", features = ["Win32_Storage_FileSystem", "Win32
 [profile.release]
 strip = true
 lto = "thin"
+
+[build-dependencies]
+embed-resource = "3"
