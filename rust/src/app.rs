@@ -241,7 +241,6 @@ pub struct AlphaApp {
     tabs: Vec<tabs::ProjTab>,
     cur_tab: Option<usize>,
     last_tab: Option<usize>,
-    strip_group: chrome::Group,
     help_open: bool,
     // Shell, depurador, arquivos da placa e IA ao digitar
     shell: panels::ShellUi,
@@ -367,7 +366,6 @@ impl AlphaApp {
             tabs: Vec::new(),
             cur_tab: None,
             last_tab: None,
-            strip_group: chrome::Group::default(),
             help_open: false,
             shell: Default::default(),
             dbg: Default::default(),

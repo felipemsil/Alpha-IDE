@@ -57,7 +57,7 @@ cargo test --lib
 - **Cabeçalho**: ☰ com todos os menus (Arquivo, Editar, Debug, Ferramentas, Git),
   a aba **Início** e uma aba para cada projeto aberto, como num navegador
   (o "+" cria um projeto, o × ou o botão do meio fecha). Ctrl+B volta ao Início.
-- **Faixa de ferramentas** em quatro grupos: Código, Placa, Depurar e Ferramentas,
+- **Faixa de ferramentas** com todos os grupos abertos lado a lado (Código, Placa, Depurar e Ferramentas, com o nome embaixo),
   com Exemplos e Bibliotecas à direita.
 - **Barra de baixo**: placa (clique troca), conexão/porta, mensagens, local do
   projeto (clique abre a pasta), IA ao digitar, linguagem e Ln/Col.

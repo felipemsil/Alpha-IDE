@@ -15,9 +15,8 @@ const TEXT: Color32 = hex(0xdddddd);
 const MUTED: Color32 = hex(0x8a8a8a);
 const DISABLED: Color32 = hex(0x444444);
 
-#[derive(Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Group {
-    #[default]
     Code,
     Board,
     Debug,
@@ -441,7 +440,7 @@ fn strip_button(
     enabled: bool,
 ) -> egui::Response {
     let (rect, resp) = ui.allocate_exact_size(
-        vec2(34.0, 34.0),
+        vec2(30.0, 32.0),
         if enabled {
             Sense::click()
         } else {
@@ -471,8 +470,14 @@ fn strip_button(
     }
 }
 
+/// Divisória entre grupos da faixa, da altura dos botões e do nome.
+fn group_divider(ui: &mut egui::Ui) {
+    let (rect, _) = ui.allocate_exact_size(vec2(11.0, 46.0), Sense::hover());
+    ui.painter().vline(rect.center().x, rect.y_range(), Stroke::new(1.0, RIBBON_LINE));
+}
+
 fn strip_separator(ui: &mut egui::Ui) {
-    let (rect, _) = ui.allocate_exact_size(vec2(13.0, 24.0), Sense::hover());
+    let (rect, _) = ui.allocate_exact_size(vec2(7.0, 24.0), Sense::hover());
     ui.painter().vline(
         rect.center().x,
         rect.y_range(),
@@ -758,46 +763,12 @@ impl AlphaApp {
 
     // ───────────────────────────── Faixa ─────────────────────────────
 
+    /// Faixa de ferramentas: todos os grupos abertos lado a lado, cada um com o nome embaixo
+    /// (Código, Placa, Depurar, Ferramentas), como uma faixa de opções.
     pub(super) fn strip(&mut self, ui: &mut egui::Ui) {
         ui.horizontal_centered(|ui| {
             ui.spacing_mut().item_spacing.x = 2.0;
             ui.add_space(6.0);
-            for g in Group::ALL {
-                let active = self.strip_group == g;
-                let galley = ui.painter().layout_no_wrap(
-                    g.name().to_string(),
-                    FontId::proportional(13.0),
-                    TEXT,
-                );
-                let (rect, resp) =
-                    ui.allocate_exact_size(vec2(galley.size().x + 20.0, 34.0), Sense::click());
-                let color = if active || resp.hovered() {
-                    TEXT
-                } else {
-                    MUTED
-                };
-                let pos = rect.center() - galley.size() / 2.0 - vec2(0.0, 1.0);
-                ui.painter()
-                    .galley_with_override_text_color(pos, galley.clone(), color);
-                if active {
-                    let w = galley.size().x;
-                    ui.painter().rect_filled(
-                        Rect::from_center_size(
-                            pos2(rect.center().x, rect.max.y - 2.0),
-                            vec2(w, 3.0),
-                        ),
-                        1.5,
-                        RED,
-                    );
-                }
-                if resp
-                    .on_hover_cursor(egui::CursorIcon::PointingHand)
-                    .clicked()
-                {
-                    self.strip_group = g;
-                }
-            }
-            strip_separator(ui);
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 6.0;
                 ui.add_space(6.0);
@@ -806,12 +777,17 @@ impl AlphaApp {
                     egui::ScrollArea::horizontal()
                         .id_salt("faixa_icones")
                         .scroll_bar_visibility(
-                            egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded,
+                            egui::scroll_area::ScrollBarVisibility::AlwaysHidden,
                         )
                         .show(ui, |ui| {
                             ui.horizontal_centered(|ui| {
-                                ui.spacing_mut().item_spacing.x = 2.0;
-                                self.strip_tools(ui);
+                                ui.spacing_mut().item_spacing.x = 1.0;
+                                for (n, g) in Group::ALL.into_iter().enumerate() {
+                                    if n > 0 {
+                                        group_divider(ui);
+                                    }
+                                    self.strip_group_block(ui, g);
+                                }
                             });
                         });
                 });
@@ -819,23 +795,52 @@ impl AlphaApp {
         });
     }
 
-    /// Menus de texto à direita da faixa (em ordem inversa por causa do layout da direita).
-    fn strip_menus(&mut self, ui: &mut egui::Ui) {
-        let title = |t: &str| RichText::new(t).size(12.5).color(MUTED);
-        ui.menu_button(title("Bibliotecas ▾"), |ui| {
-            look::menu_style(ui);
-            self.menu_add_library(ui);
-        });
-        ui.menu_button(title("Exemplos ▾"), |ui| {
-            look::menu_style(ui);
-            self.templates_menu(ui);
+    /// Um grupo da faixa: os botões e, embaixo, o nome do grupo.
+    fn strip_group_block(&mut self, ui: &mut egui::Ui, g: Group) {
+        ui.vertical(|ui| {
+            ui.spacing_mut().item_spacing.y = 1.0;
+            let row = ui
+                .horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 1.0;
+                    self.strip_tools(ui, g);
+                })
+                .response;
+            let (cap, _) = ui.allocate_exact_size(vec2(row.rect.width(), 13.0), Sense::hover());
+            ui.painter().text(
+                cap.center(),
+                egui::Align2::CENTER_CENTER,
+                g.name(),
+                FontId::proportional(10.5),
+                MUTED,
+            );
         });
     }
 
-    fn strip_tools(&mut self, ui: &mut egui::Ui) {
+    /// Menus de texto à direita da faixa (em ordem inversa por causa do layout da direita).
+    fn strip_menus(&mut self, ui: &mut egui::Ui) {
+        let title = |t: &str| RichText::new(t).size(12.0).color(MUTED);
+        // Um embaixo do outro, para sobrar largura para as ferramentas.
+        let h = ui.available_height();
+        ui.allocate_ui_with_layout(vec2(92.0, h), Layout::top_down_justified(Align::Center), |ui| {
+            ui.set_width(92.0);
+            ui.add_space(((h - 46.0) / 2.0).max(0.0));
+            ui.spacing_mut().item_spacing.y = 3.0;
+            ui.spacing_mut().button_padding = vec2(8.0, 1.0);
+            ui.menu_button(title("Exemplos ▾"), |ui| {
+                look::menu_style(ui);
+                self.templates_menu(ui);
+            });
+            ui.menu_button(title("Bibliotecas ▾"), |ui| {
+                look::menu_style(ui);
+                self.menu_add_library(ui);
+            });
+        });
+    }
+
+    fn strip_tools(&mut self, ui: &mut egui::Ui, group: Group) {
         let running = self.running.is_some();
         let has_doc = !self.docs.is_empty();
-        match self.strip_group {
+        match group {
             Group::Code => {
                 if strip_button(ui, Glyph::NewFile, "Novo arquivo no projeto", false, true)
                     .clicked()

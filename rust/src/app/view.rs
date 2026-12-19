@@ -475,7 +475,7 @@ impl AlphaApp {
         }
         if !start {
             egui::Panel::top("faixa")
-                .exact_size(42.0)
+                .exact_size(60.0)
                 .show_separator_line(false)
                 .frame(egui::Frame::new().fill(chrome::RIBBON))
                 .show(ui, |ui| {
