@@ -177,11 +177,15 @@ mod tests {
             return;
         };
         assert!(p.send("abc\n"));
+        // O primeiro Python de uma máquina nova (como a do GitHub Actions no Windows) pode levar
+        // mais de 5 s para abrir; espera até 60 s pela resposta.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
         let mut got = String::new();
-        while let Ok(Out::Line(l)) = p.rx.recv_timeout(std::time::Duration::from_secs(5)) {
-            got = l;
-            if !got.is_empty() {
-                break;
+        while got.is_empty() {
+            let left = deadline.saturating_duration_since(std::time::Instant::now());
+            match p.rx.recv_timeout(left) {
+                Ok(Out::Line(l)) => got = l,
+                Ok(Out::Exit(_)) | Err(_) => break,
             }
         }
         assert_eq!(got, "cba");

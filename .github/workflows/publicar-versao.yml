@@ -12,6 +12,8 @@ on:
     branches: [master]
     paths: ["rust/Cargo.toml", ".github/workflows/publicar-versao.yml"]
     tags: ["v*"]
+  # Também dá para rodar à mão na aba Actions (publica a versão do rust/Cargo.toml se ainda não existir).
+  workflow_dispatch:
 
 permissions:
   contents: write
