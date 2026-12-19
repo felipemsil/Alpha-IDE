@@ -54,9 +54,12 @@ cargo test --lib
 
 ## Interface (mesmo layout do PneumaCAD)
 
-- **Cabeçalho**: ☰ com todos os menus (Arquivo, Editar, Debug, Ferramentas, Git),
-  a aba **Início** e uma aba para cada projeto aberto, como num navegador
-  (o "+" cria um projeto, o × ou o botão do meio fecha). Ctrl+B volta ao Início.
+- **Barra de cima** (no lugar da barra de título do Windows, como no PneumaCAD): logo e
+  "Alpha IDE" abrem o menu (com Início, Arquivo, Editar, Debug, Ferramentas, Git); uma aba para
+  cada projeto aberto, como num navegador (na aba aberta, o clique abre o menu do projeto);
+  caixa de comando no meio (Ctrl+L: comando, nome de projeto ou número de linha);
+  desfazer/refazer, ajuda e minimizar/maximizar/fechar. Arrastar a barra move a janela, dois
+  cliques maximizam e as bordas redimensionam.
 - **Faixa de ferramentas** com todos os grupos abertos lado a lado (Código, Placa, Depurar e Ferramentas, com o nome embaixo),
   com Exemplos e Bibliotecas à direita.
 - **Barra de baixo**: placa (clique troca), conexão/porta, mensagens, local do

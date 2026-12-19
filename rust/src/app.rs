@@ -29,6 +29,7 @@ mod chrome;
 mod managers;
 mod panels;
 mod tabs;
+mod titlebar;
 mod view;
 
 const MAX_TERMINAL_LINES: usize = 5000;
@@ -254,6 +255,10 @@ pub struct AlphaApp {
     libs: managers::LibsUi,
     /// Última vez que as pastas de trabalho foram conferidas e gravadas de volta nos .alf.
     last_sync: std::time::Instant,
+    /// Logo da barra de cima (feito uma vez).
+    top_logo: Option<egui::TextureHandle>,
+    /// Caixa de comando da barra de cima (Ctrl+L).
+    palette: titlebar::Palette,
 }
 
 impl AlphaApp {
@@ -376,6 +381,8 @@ impl AlphaApp {
             bm: Default::default(),
             libs: Default::default(),
             last_sync: std::time::Instant::now(),
+            top_logo: None,
+            palette: Default::default(),
         };
         log::info!("Alpha IDE (Rust) — raiz: {}", paths::ide_root().display());
         // Só a cópia instalada no Windows procura sozinha (a portátil fica como está).
@@ -397,7 +404,7 @@ impl AlphaApp {
             "Ctrl+N: Novo projeto  |  Ctrl+E: Executar  |  Ctrl+R: Verificar",
             Kind::Info,
         );
-        app.log("Menus no ☰  |  Exemplos e bibliotecas na faixa de ferramentas  |  Cada projeto abre numa aba (Ctrl+B volta ao Início)", Kind::Muted);
+        app.log("Menu no logo, comandos com Ctrl+L  |  Exemplos e bibliotecas na faixa de ferramentas  |  Cada projeto abre numa aba (Ctrl+B volta ao Início)", Kind::Muted);
         // Como na versão PyQt6, começa na tela inicial; só abre o que vier na linha de comando.
         // Um .alf aberto com dois cliques chega aqui e abre o projeto.
         for p in args {
@@ -1727,6 +1734,8 @@ impl eframe::App for AlphaApp {
             self.splash_screen(ui);
             return;
         }
+        // Sem a moldura do sistema, as bordas da janela redimensionam (ver titlebar.rs).
+        titlebar::resize_edges(&ctx);
         // Depois da tela de carregamento a janela maximiza: alguns gerenciadores de janela
         // ignoram o primeiro pedido, então repete nos primeiros quadros.
         if self.frames < 3 {
@@ -1793,11 +1802,13 @@ impl AlphaApp {
         }
         self.splash = None;
         self.frames = 0;
-        ctx.send_viewport_cmd(egui::ViewportCommand::Decorations(true));
+        // A barra do app faz o papel da barra de título do Windows (sem a moldura do sistema).
         ctx.send_viewport_cmd(egui::ViewportCommand::Resizable(true));
         ctx.send_viewport_cmd(egui::ViewportCommand::MinInnerSize(egui::vec2(
             800.0, 560.0,
         )));
+        // No Linux (X11) o limite máximo da janelinha da abertura fica preso; um teto alto desfaz isso.
+        ctx.send_viewport_cmd(egui::ViewportCommand::MaxInnerSize(egui::vec2(16384.0, 16384.0)));
         // Tamanho e posição de reserva, centralizados, para quando a janela sair do modo maximizado.
         let monitor = ctx
             .input(|i| i.viewport().monitor_size)

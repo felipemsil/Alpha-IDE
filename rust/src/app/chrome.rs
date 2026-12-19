@@ -1,6 +1,6 @@
-//! Moldura da janela no mesmo layout do PneumaCAD (com as cores da Alpha): cabeçalho com ☰,
-//! abas de projeto (como num navegador), "+" e, à direita, ajuda, refazer e desfazer; a faixa de
-//! ferramentas em grupos; e a barra de baixo com a placa e o local do projeto.
+//! Moldura da janela no mesmo layout do PneumaCAD (com as cores da Alpha): a faixa de
+//! ferramentas em grupos e a barra de baixo com a placa e o local do projeto. A barra de cima
+//! (logo, abas, caixa de comando e botões da janela) fica em `titlebar.rs`.
 use super::*;
 use crate::look::{self, hex};
 use eframe::egui::{CornerRadius, Layout, Pos2, Rect, Sense, Shape, Stroke, Vec2, pos2, vec2};
@@ -10,10 +10,10 @@ pub(super) const RIBBON: Color32 = hex(0x1c1c1c);
 pub(super) const RIBBON_LINE: Color32 = hex(0x262626);
 pub(super) const STATUS: Color32 = hex(0x0b0b0b);
 pub(super) const RED: Color32 = hex(0xc62828);
-const HOVER: Color32 = hex(0x232323);
-const TEXT: Color32 = hex(0xdddddd);
-const MUTED: Color32 = hex(0x8a8a8a);
-const DISABLED: Color32 = hex(0x444444);
+pub(super) const HOVER: Color32 = hex(0x232323);
+pub(super) const TEXT: Color32 = hex(0xdddddd);
+pub(super) const MUTED: Color32 = hex(0x8a8a8a);
+pub(super) const DISABLED: Color32 = hex(0x444444);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Group {
@@ -37,7 +37,6 @@ impl Group {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Glyph {
-    Menu,
     Undo,
     Redo,
     NewFile,
@@ -141,11 +140,6 @@ pub(super) fn paint_glyph(p: &egui::Painter, c: Pos2, g: Glyph, color: Color32) 
         line(vec2(x, y1), vec2(x + 3.5, y1 + 3.5));
     };
     match g {
-        Glyph::Menu => {
-            for y in [-5.0, 0.0, 5.0] {
-                line(vec2(-7.0, y), vec2(7.0, y));
-            }
-        }
         Glyph::Undo | Glyph::Redo => {
             let flip = if g == Glyph::Undo { 1.0 } else { -1.0 };
             let pts: Vec<Vec2> = arc(vec2(0.0, 1.0), 6.0, -2.6, 1.6)
@@ -486,7 +480,7 @@ fn strip_separator(ui: &mut egui::Ui) {
 }
 
 /// Botão de ícone do cabeçalho (26×26).
-fn icon_button(ui: &mut egui::Ui, g: Glyph, enabled: bool) -> egui::Response {
+pub(super) fn icon_button(ui: &mut egui::Ui, g: Glyph, enabled: bool) -> egui::Response {
     let (rect, resp) = ui.allocate_exact_size(
         vec2(26.0, 26.0),
         if enabled {
@@ -511,7 +505,7 @@ fn icon_button(ui: &mut egui::Ui, g: Glyph, enabled: bool) -> egui::Response {
 
 /// Aba do cabeçalho (como a do PneumaCAD): ativa com fundo e sublinhado vermelho; com × para fechar.
 /// Devolve (clicou na aba, clicou no ×).
-fn header_tab(
+pub(super) fn header_tab(
     ui: &mut egui::Ui,
     title: &str,
     active: bool,
@@ -574,192 +568,6 @@ fn header_tab(
 
 impl AlphaApp {
     // ───────────────────────────── Cabeçalho ─────────────────────────────
-
-    pub(super) fn header(&mut self, ui: &mut egui::Ui) {
-        let ctx = ui.ctx().clone();
-        ui.horizontal_centered(|ui| {
-            ui.spacing_mut().item_spacing.x = 4.0;
-            let menu = icon_button(ui, Glyph::Menu, true).on_hover_text("Menu");
-            egui::Popup::menu(&menu).show(|ui| {
-                look::menu_style(ui);
-                ui.set_min_width(230.0);
-                if look::menu_item(ui, "Novo projeto...", "Ctrl+N").clicked() {
-                    self.open_wizard();
-                    ui.close();
-                }
-                if look::menu_item(ui, "Abrir projeto .alf...", "Ctrl+Shift+O").clicked() {
-                    self.open_project_dialog();
-                    ui.close();
-                }
-                if look::menu_item(ui, "Abrir arquivo...", "Ctrl+O").clicked() {
-                    self.open_dialog();
-                    ui.close();
-                }
-                ui.separator();
-                for (name, which) in [
-                    ("Arquivo", 0),
-                    ("Editar", 1),
-                    ("Debug", 2),
-                    ("Ferramentas", 3),
-                    ("Git", 4),
-                ] {
-                    ui.menu_button(RichText::new(name).size(12.0), |ui| {
-                        look::menu_style(ui);
-                        match which {
-                            0 => self.menu_arquivo(ui),
-                            1 => self.menu_editar(ui),
-                            2 => self.menu_debug(ui),
-                            3 => self.menu_ferramentas(ui),
-                            _ => {
-                                if look::menu_item(ui, "Controle de versões…", "Ctrl+Alt+G")
-                                    .clicked()
-                                {
-                                    self.git_open = true;
-                                    ui.close();
-                                }
-                            }
-                        }
-                    });
-                }
-                ui.separator();
-                if look::menu_item(ui, "Configurações", "").clicked() {
-                    self.settings_open = true;
-                    ui.close();
-                }
-                if look::menu_item(ui, "Sair", "").clicked() {
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-                    ui.close();
-                }
-            });
-            // Abas: Início e um projeto por aba.
-            let (home, _) = header_tab(
-                ui,
-                "Início",
-                self.on_start(),
-                false,
-                egui::Id::unique("tab_home"),
-            );
-            if home.clicked() {
-                self.go_home();
-            }
-            let mut select = None;
-            let mut close = None;
-            for i in 0..self.tabs.len() {
-                let title = format!(
-                    "{}{}",
-                    self.tab_title(i),
-                    if self.tab_dirty(i) { " •" } else { "" }
-                );
-                let tip = self.tabs[i]
-                    .dir
-                    .as_ref()
-                    .map(|d| project::location(d).display().to_string())
-                    .unwrap_or_else(|| "Arquivos soltos".into());
-                let (r, x) = header_tab(
-                    ui,
-                    &title,
-                    self.cur_tab == Some(i),
-                    true,
-                    egui::Id::unique(("tab_proj", i)),
-                );
-                let r = r.on_hover_text(tip);
-                if x {
-                    close = Some(i);
-                } else if r.clicked() {
-                    select = Some(i);
-                }
-            }
-            if let Some(i) = select {
-                self.switch_tab(i);
-            }
-            if let Some(i) = close {
-                self.close_proj_tab(i, false);
-            }
-            if ui
-                .add(egui::Button::new(RichText::new("+").size(15.0).color(MUTED)).frame(false))
-                .on_hover_text("Novo projeto (Ctrl+N)")
-                .clicked()
-            {
-                self.open_wizard();
-            }
-            // Direita: ajuda, refazer e desfazer.
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                ui.spacing_mut().item_spacing.x = 4.0;
-                let help = ui.add(
-                    egui::Button::new(RichText::new("?").size(15.0).color(MUTED))
-                        .frame(false)
-                        .min_size(vec2(26.0, 26.0)),
-                );
-                egui::Popup::menu(&help).show(|ui| {
-                    look::menu_style(ui);
-                    ui.set_min_width(220.0);
-                    if look::menu_item(ui, "Atalhos", "").clicked() {
-                        self.help_open = true;
-                        ui.close();
-                    }
-                    if look::menu_item(ui, "Log da IDE", "").clicked() {
-                        self.show_bottom = true;
-                        self.bottom_tab = BottomTab::Log;
-                        ui.close();
-                    }
-                    if look::menu_item(ui, "Abrir pasta de registros", "").clicked() {
-                        logging::open_folder(&logging::log_dir());
-                        ui.close();
-                    }
-                    if look::menu_item(ui, "Gerar relatório de erro", "").clicked() {
-                        self.make_report(ui.ctx());
-                        ui.close();
-                    }
-                    ui.separator();
-                    if look::menu_item(ui, "Procurar atualizações", "").clicked() {
-                        let c = ui.ctx().clone();
-                        self.check_updates(&c);
-                        ui.close();
-                    }
-                    if ui
-                        .checkbox(
-                            &mut self.settings.auto_update,
-                            RichText::new("Procurar ao abrir").size(12.0),
-                        )
-                        .changed()
-                    {
-                        self.settings.save();
-                    }
-                    ui.separator();
-                    if look::menu_item(ui, "Sobre", "").clicked() {
-                        self.about_open = true;
-                        ui.close();
-                    }
-                    ui.label(
-                        RichText::new(format!(
-                            "Alpha IDE {} · versão em Rust",
-                            env!("CARGO_PKG_VERSION")
-                        ))
-                        .size(11.0)
-                        .color(TEXT_MUTED),
-                    );
-                });
-                let has_doc = !self.on_start() && !self.docs.is_empty();
-                if icon_button(ui, Glyph::Redo, has_doc)
-                    .on_hover_text("Refazer (Ctrl+Y)")
-                    .clicked()
-                {
-                    self.undo_redo(&ctx, false);
-                }
-                if icon_button(ui, Glyph::Undo, has_doc)
-                    .on_hover_text("Desfazer (Ctrl+Z)")
-                    .clicked()
-                {
-                    self.undo_redo(&ctx, true);
-                }
-                if self.running.is_some() || self.hid_wait_until.is_some() {
-                    ui.add_space(10.0);
-                    ui.label(RichText::new("Processando…").size(11.0).color(MUTED));
-                    ui.spinner();
-                }
-            });
-        });
-    }
 
     // ───────────────────────────── Faixa ─────────────────────────────
 

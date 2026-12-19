@@ -443,24 +443,16 @@ impl AlphaApp {
     // ───────────────────────────── Estrutura da janela ─────────────────────────────
 
     pub(super) fn layout(&mut self, ui: &mut egui::Ui) {
-        // Mesmo esqueleto do PneumaCAD: cabeçalho com ☰ e abas de projeto sempre; faixa de
+        // Mesmo esqueleto do PneumaCAD: barra de cima com logo e abas de projeto sempre; faixa de
         // ferramentas, painel de baixo e barra de estado só com um projeto aberto na aba.
         let start = self.on_start();
+        // Barra única no topo, no lugar da barra de título do Windows (ver titlebar.rs).
         egui::Panel::top("cabecalho")
-            .exact_size(44.0)
+            .exact_size(48.0)
             .show_separator_line(false)
-            .frame(
-                egui::Frame::new()
-                    .fill(chrome::CHROME)
-                    .inner_margin(egui::Margin::symmetric(8, 4)),
-            )
+            .frame(egui::Frame::new().fill(chrome::CHROME))
             .show(ui, |ui| {
-                look::hline_at(
-                    ui.painter(),
-                    ui.max_rect().expand2(vec2(8.0, 4.0)),
-                    true,
-                    chrome::RIBBON_LINE,
-                );
+                look::hline_at(ui.painter(), ui.max_rect(), true, chrome::RIBBON_LINE);
                 self.header(ui);
             });
         if self.update_banner_visible() {
@@ -950,6 +942,15 @@ impl AlphaApp {
     }
 
     // ───────────────────────────── Projetos ─────────────────────────────
+
+    /// Nome e caminho dos projetos da pasta de projetos (para a caixa de comando).
+    pub(super) fn project_list(&mut self) -> Vec<(String, PathBuf)> {
+        let refresh = self.sketch_cache.as_ref().is_none_or(|(t, _)| t.elapsed() > Duration::from_secs(3));
+        if refresh {
+            self.sketch_cache = Some((Instant::now(), scan_sketchbook()));
+        }
+        self.sketch_cache.as_ref().map(|c| c.1.iter().map(|it| (it.name.clone(), it.path.clone())).collect()).unwrap_or_default()
+    }
 
     fn open_project(&mut self, it: &SketchItem) {
         let p = it.path.clone();
