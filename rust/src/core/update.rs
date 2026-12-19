@@ -13,9 +13,9 @@ use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-/// Repositório de onde vêm as versões ("dono/nome"). Vazio até o Felipe escolher o repositório
-/// das atualizações: enquanto estiver vazio, a IDE não procura nada.
-pub const REPO: &str = "";
+/// Repositório de onde vêm as versões ("dono/nome"). Precisa ser público: a IDE instalada
+/// consulta os Releases sem senha. Vazio desliga a procura.
+pub const REPO: &str = "felipemsil/Alpha-IDE";
 pub const TAG_PREFIX: &str = "v";
 pub const ASSET: &str = "AlphaIDE-setup-x64.exe";
 /// Nome do desinstalador que o instalador põe ao lado do executável.
