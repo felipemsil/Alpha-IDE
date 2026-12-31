@@ -318,6 +318,20 @@ mod tests {
         assert_eq!(ler_resposta(&r), (true, "recebi /p/main.hex".into()));
     }
 
+    /// Com um EletroSim de verdade aberto: `ALPHA_TESTE_ESIM=pasta/dos/exemplos cargo test -- --ignored ponte_real`.
+    #[test]
+    #[ignore]
+    fn ponte_real() {
+        let dir = PathBuf::from(std::env::var("ALPHA_TESTE_ESIM").expect("ALPHA_TESTE_ESIM"));
+        let fw = dir.join("firmware/pisca_led.hex");
+        let esq = dir.join("07_pic_pisca_led.esim");
+        let (ok, msg) = ler_resposta(&send(&pedido_carregar(&fw, Some(&esq), "")).unwrap());
+        assert!(ok, "{msg}");
+        let (aberto, mcus) = status().unwrap();
+        eprintln!("carregar: {msg}\nstatus: {aberto:?} {mcus:?}");
+        assert!(!mcus.is_empty());
+    }
+
     #[test]
     fn sem_eletrosim_aberto_e_erro_de_conexao() {
         // porta livre: pega uma e solta
