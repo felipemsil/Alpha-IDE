@@ -95,7 +95,7 @@ A gravação usa o [espflash](https://github.com/esp-rs/espflash) como bibliotec
   um `.bin` só de app vai para o espaço de app do Alpha Launcher (0x190000) e aparece na aba Apps do launcher.
   O arquivo é conferido antes (cabeçalho ESP32, chip ESP32-S3, tamanho) e verificado depois de gravar.
 - **Compilar e gravar o launcher**: compila `firmware/cardputer/AlphaLauncher` com o arduino-cli
-  (`esp32:esp32:m5stack_cardputer`) e grava o resultado.
+  (`esp32:esp32:m5stack_cardputer:FlashSize=8M`) e grava o resultado.
 - **Instalar dependências**: núcleo ESP32 e biblioteca M5Cardputer pelo arduino-cli.
 - **Voltar ao launcher**: apaga só o otadata, o app continua gravado.
 

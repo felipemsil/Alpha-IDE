@@ -16,7 +16,7 @@ Pela linha de comando:
 
 ```
 arduino-cli lib install M5Cardputer
-arduino-cli compile -b esp32:esp32:m5stack_cardputer --output-dir build firmware/cardputer/AlphaLauncher
+arduino-cli compile -b esp32:esp32:m5stack_cardputer:FlashSize=8M --output-dir build firmware/cardputer/AlphaLauncher
 ```
 
 A `partitions.csv` desta pasta é usada automaticamente (launcher em `factory`,

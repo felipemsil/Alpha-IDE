@@ -18,7 +18,9 @@ pub const APP_SLOT_SIZE: usize = 0x50_0000;
 pub const FLASH_SIZE: usize = 8 * 1024 * 1024;
 const IMG_MAGIC: u8 = 0xE9;
 const CHIP_ID_ESP32S3: u16 = 0x0009;
-pub const FQBN: &str = "esp32:esp32:m5stack_cardputer";
+/// Placa do launcher, com a memória de 8 MB do Cardputer ADV: sem `FlashSize=8M` o núcleo
+/// ESP32 usa 4 MB, e a tabela de partições do launcher vai até 8 MB.
+pub const FQBN: &str = "esp32:esp32:m5stack_cardputer:FlashSize=8M";
 pub const ESP32_INDEX_URL: &str = "https://espressif.github.io/arduino-esp32/package_esp32_index.json";
 
 /// Que tipo de .bin é.
