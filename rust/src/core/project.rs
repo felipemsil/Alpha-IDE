@@ -284,10 +284,7 @@ pub fn set_folder_icon(dir: &Path) {
             FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_READONLY, FILE_ATTRIBUTE_SYSTEM, GetFileAttributesW, SetFileAttributesW,
         };
         let Ok(exe) = std::env::current_exe() else { return };
-        let idx = match crate::familia::logo::ICONE_ARQUIVO {
-            crate::familia::logo::IconeArquivo::Chip => -2,
-            crate::familia::logo::IconeArquivo::Codigo => -3,
-        };
+        let idx = -2; // ícone 2 do alpha-ide.rc: alf-chip.ico
         let ini = dir.join("desktop.ini");
         let body = format!("[.ShellClassInfo]\r\nIconResource={},{idx}\r\nInfoTip=Projeto da Alpha IDE\r\n", exe.display());
         if std::fs::read_to_string(&ini).ok().as_deref() == Some(body.as_str()) {
