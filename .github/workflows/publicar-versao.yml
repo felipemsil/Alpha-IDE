@@ -77,6 +77,38 @@ jobs:
           makensis -V2 -DVERSION="$v" -DEXE="$(cygpath -w "$EXE_PATH")" -DICONS="$root\\assets" \
             -DLIBS="$libs" -DALF_ICON="alf-chip" \
             -DOUTFILE="$root\\target\\instalador\\AlphaIDE-setup-x64.exe" installer/alpha-ide.nsi
+      # Assinatura do instalador pela SignPath (gratuita para código aberto, ver rust/docs/ASSINATURA.md).
+      # Só roda depois que o projeto for aceito e as variáveis SIGNPATH_* e o segredo SIGNPATH_API_TOKEN
+      # estiverem no repositório. Sem eles, a versão sai sem assinatura, como antes.
+      - name: Guardar o instalador para assinar
+        id: sem-assinatura
+        if: steps.versao.outputs.seguir == 'sim' && vars.SIGNPATH_ORGANIZATION_ID != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: AlphaIDE-setup-sem-assinatura
+          path: rust/target/instalador/AlphaIDE-setup-x64.exe
+          if-no-files-found: error
+      - name: Assinar o instalador na SignPath
+        if: steps.versao.outputs.seguir == 'sim' && vars.SIGNPATH_ORGANIZATION_ID != ''
+        uses: signpath/github-action-submit-signing-request@v3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG }}
+          signing-policy-slug: ${{ vars.SIGNPATH_SIGNING_POLICY_SLUG }}
+          artifact-configuration-slug: ${{ vars.SIGNPATH_ARTIFACT_CONFIGURATION_SLUG }}
+          github-artifact-id: ${{ steps.sem-assinatura.outputs.artifact-id }}
+          wait-for-completion: true
+          # A SignPath Foundation pede aprovação manual de cada versão: dá 1 hora para aprovar.
+          wait-for-completion-timeout-in-seconds: 3600
+          output-artifact-directory: rust/target/assinado
+      - name: Trocar pelo instalador assinado
+        if: steps.versao.outputs.seguir == 'sim' && vars.SIGNPATH_ORGANIZATION_ID != ''
+        shell: bash
+        run: |
+          signed=$(find target/assinado -name 'AlphaIDE-setup-x64.exe' | head -1)
+          test -f "$signed" || { echo "A SignPath não devolveu o instalador assinado"; exit 1; }
+          cp "$signed" target/instalador/AlphaIDE-setup-x64.exe
       - name: Criar a versão
         if: steps.versao.outputs.seguir == 'sim'
         shell: bash
