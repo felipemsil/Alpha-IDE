@@ -13,7 +13,7 @@ use alpha_ide::core::serial::{BAUDS, LineEnding, SerialConn, SerialEvent};
 use alpha_ide::core::settings::Settings;
 use alpha_ide::core::theme::*;
 use alpha_ide::core::tools::{self, Plan};
-use alpha_ide::core::{ai, detect, devfs, fpga, paths, project, snippets, update, xc8};
+use alpha_ide::core::{ai, detect, devfs, eletrosim, fpga, paths, project, snippets, update, xc8};
 use crossbeam_channel::{Receiver, Sender, unbounded};
 use eframe::egui::{
     self, Align, Color32, FontId, Key, KeyboardShortcut, Modifiers, RichText, TextEdit,
@@ -139,6 +139,17 @@ enum Confirm {
     DeleteProject(PathBuf),
 }
 
+/// Estado da janela "Ligação com o EletroSim".
+#[derive(Default)]
+pub(crate) struct EletroSimUi {
+    pub open: bool,
+    pub esquema: String,
+    pub referencia: String,
+    /// Microcontroladores do esquema aberto no EletroSim (`ref`, peça), do botão Consultar.
+    pub mcus: Vec<(String, String)>,
+    pub status: String,
+}
+
 pub struct AlphaApp {
     settings: Settings,
     docs: Vec<Doc>,
@@ -230,6 +241,8 @@ pub struct AlphaApp {
     new_file_open: bool,
     new_file_name: String,
     git_open: bool,
+    /// Janela da ligação com o EletroSim (esquema e microcontrolador do projeto).
+    esim: EletroSimUi,
     // Sketchbook (lateral)
     sketch_filter: String,
     sketch_sel: Option<PathBuf>,
@@ -361,6 +374,7 @@ impl AlphaApp {
             new_file_open: false,
             new_file_name: String::new(),
             git_open: false,
+            esim: EletroSimUi::default(),
             sketch_filter: String::new(),
             sketch_sel: None,
             sketch_cache: None,
@@ -1403,6 +1417,87 @@ impl AlphaApp {
         );
     }
 
+    // ───────────── EletroSim ─────────────
+
+    /// Ctrl+Shift+E: compila se precisar e manda o firmware para o EletroSim simular.
+    pub(crate) fn cmd_simulate(&mut self) {
+        if self.running.is_some() {
+            self.log("Já há uma tarefa em andamento. Aguarde ou clique em Parar.", Kind::Warn);
+            return;
+        }
+        let Some(file) = self.active_file_saved() else {
+            return;
+        };
+        let dir = self.settings.project_dir.clone();
+        let board = self.settings.board_id.clone();
+        self.show_bottom = true;
+        self.bottom_tab = BottomTab::Terminal;
+        self.log(
+            format!(
+                "── Simular no EletroSim: {} · {}",
+                file.file_name().unwrap_or_default().to_string_lossy(),
+                self.board().name
+            ),
+            Kind::Info,
+        );
+        match eletrosim::firmware_for(&board, &file, dir.as_deref()) {
+            Err(e) => self.log(e, Kind::Err),
+            Ok(eletrosim::Firmware::Pronto(fw)) => self.send_to_eletrosim(fw),
+            Ok(eletrosim::Firmware::DepoisDeCompilar(fw)) => match tools::verify(&self.ctx_for(&file)) {
+                Plan::Steps { steps, ok_msg, tag } => {
+                    self.after_done = Some(Box::new(move |app: &mut AlphaApp, ok| {
+                        if ok {
+                            app.send_to_eletrosim(fw);
+                        } else {
+                            app.log("A compilação falhou, então nada foi para o EletroSim.", Kind::Muted);
+                        }
+                    }));
+                    self.start_steps(steps, tag, ok_msg);
+                }
+                other => self.exec_plan(other),
+            },
+        }
+    }
+
+    fn send_to_eletrosim(&mut self, firmware: PathBuf) {
+        let lig = self.settings.project_dir.as_deref().and_then(project::read_eletrosim).unwrap_or_default();
+        let esquema = self.settings.project_dir.as_deref().and_then(|d| eletrosim::esquema_path(d, &lig));
+        self.log(
+            format!("Mandando {} para o EletroSim...", firmware.file_name().unwrap_or_default().to_string_lossy()),
+            Kind::Muted,
+        );
+        eletrosim::carregar_em_segundo_plano(firmware, esquema, lig.referencia, self.log_tx.clone());
+    }
+
+    /// Abre a janela da ligação com o EletroSim, com o que está gravado no projeto.
+    pub(crate) fn open_eletrosim_link(&mut self) {
+        let Some(dir) = self.settings.project_dir.clone() else {
+            self.log("Abra um projeto primeiro.", Kind::Warn);
+            return;
+        };
+        let lig = project::read_eletrosim(&dir).unwrap_or_default();
+        self.esim = EletroSimUi {
+            open: true,
+            esquema: eletrosim::esquema_path(&dir, &lig).map(|p| p.display().to_string()).unwrap_or_default(),
+            referencia: lig.referencia,
+            ..Default::default()
+        };
+    }
+
+    pub(crate) fn save_eletrosim_link(&mut self) {
+        let Some(dir) = self.settings.project_dir.clone() else {
+            return;
+        };
+        let lig = project::LigacaoEletroSim {
+            esquema: self.esim.esquema.trim().to_string(),
+            referencia: self.esim.referencia.trim().to_string(),
+        };
+        match project::write_eletrosim(&dir, Some(lig)) {
+            Ok(()) => self.log("Ligação com o EletroSim gravada no projeto.", Kind::Ok),
+            Err(e) => self.log(e, Kind::Err),
+        }
+    }
+
     fn fix_sketch(&mut self) {
         let Some(p) = self.active_doc().and_then(|d| d.path.clone()) else {
             return;
@@ -1460,6 +1555,9 @@ impl AlphaApp {
         if pressed(cs, Key::K) && self.cardputer_visible() {
             self.show_bottom = true;
             self.bottom_tab = BottomTab::Cardputer;
+        }
+        if pressed(cs, Key::E) {
+            self.cmd_simulate();
         }
         if pressed(cs, Key::I) {
             self.libs_open = true;

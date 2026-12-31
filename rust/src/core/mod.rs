@@ -5,6 +5,7 @@ pub mod cardputer;
 pub mod detect;
 pub mod devfs;
 pub mod edit;
+pub mod eletrosim;
 pub mod fpga;
 pub mod highlight;
 pub mod interactive;

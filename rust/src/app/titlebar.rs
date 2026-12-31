@@ -22,6 +22,8 @@ pub(super) enum Cmd {
     Run,
     Stop,
     Format,
+    Simulate,
+    EletroSimLink,
     Find,
     GotoLine,
     Serial,
@@ -50,6 +52,8 @@ const COMMANDS: &[(&str, &str, bool, Cmd)] = &[
     ("Salvar tudo", "Ctrl+Shift+S", true, Cmd::SaveAll),
     ("Verificar / compilar", "Ctrl+R", true, Cmd::Verify),
     ("Executar / gravar na placa", "Ctrl+E", true, Cmd::Run),
+    ("Simular no EletroSim", "Ctrl+Shift+E", true, Cmd::Simulate),
+    ("Ligação com o EletroSim (esquema e microcontrolador)", "", true, Cmd::EletroSimLink),
     ("Parar", "", true, Cmd::Stop),
     ("Autoformatação", "Ctrl+T", true, Cmd::Format),
     ("Localizar e substituir", "Ctrl+F", true, Cmd::Find),
@@ -168,6 +172,8 @@ impl AlphaApp {
                 Cmd::Run => self.cmd_run(),
                 Cmd::Stop => self.cmd_stop(),
                 Cmd::Format => self.cmd_format(),
+                Cmd::Simulate => self.cmd_simulate(),
+                Cmd::EletroSimLink => self.open_eletrosim_link(),
                 Cmd::Find => {
                     self.find_open = true;
                     self.find_focus = true;

@@ -43,12 +43,50 @@ pub struct Alf {
     /// Arquivo principal, relativo à pasta do projeto (com `/`).
     #[serde(default)]
     pub principal: String,
+    /// Ligação com o EletroSim (esquema e microcontrolador), se o projeto tiver.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub eletrosim: Option<LigacaoEletroSim>,
+}
+
+/// `"eletrosim": {"esquema": "placa.esim", "ref": "U1"}` no `projeto.json`.
+/// O esquema é relativo à pasta do projeto quando está dentro dele; senão, o caminho inteiro.
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+pub struct LigacaoEletroSim {
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub esquema: String,
+    #[serde(default, rename = "ref", skip_serializing_if = "String::is_empty")]
+    pub referencia: String,
 }
 
 impl Alf {
     pub fn new(meta: Meta, principal: String) -> Self {
-        Self { format: ALF_FORMAT.into(), version: ALF_VERSION, meta, principal }
+        Self { format: ALF_FORMAT.into(), version: ALF_VERSION, meta, principal, eletrosim: None }
     }
+}
+
+/// Ligação com o EletroSim gravada no projeto aberto.
+pub fn read_eletrosim(dir: &Path) -> Option<LigacaoEletroSim> {
+    read_alf(&dir.join(MANIFEST)).ok()?.eletrosim
+}
+
+/// Grava (ou apaga, com `None` ou tudo vazio) a ligação com o EletroSim no `projeto.json`.
+/// Um esquema dentro da pasta do projeto fica gravado relativo a ela.
+pub fn write_eletrosim(dir: &Path, lig: Option<LigacaoEletroSim>) -> Result<(), String> {
+    let path = dir.join(MANIFEST);
+    let mut a = read_alf(&path)?;
+    a.eletrosim = lig
+        .map(|mut l| {
+            if !l.esquema.is_empty() {
+                let p = Path::new(&l.esquema);
+                if p.is_absolute() && p.starts_with(dir) {
+                    l.esquema = rel(dir, p);
+                }
+            }
+            l.referencia = l.referencia.trim().to_string();
+            l
+        })
+        .filter(|l| !l.esquema.is_empty() || !l.referencia.is_empty());
+    write_manifest(dir, &a).map(|_| ()).map_err(|e| format!("não consegui gravar {MANIFEST}: {e}"))
 }
 
 fn has_alf_ext(p: &Path) -> bool {
@@ -368,6 +406,25 @@ pub fn meta_for_file(file: &Path) -> Option<(PathBuf, Meta)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn ligacao_com_o_eletrosim_fica_no_projeto() {
+        let root = std::env::temp_dir().join(format!("alpha_esim_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let dir = root.join("pisca.alf");
+        std::fs::create_dir_all(&dir).unwrap();
+        write_manifest(&dir, &Alf::new(Meta { nome: "pisca".into(), linguagem: "c".into(), placa: "pic18f4550".into(), bootloader: String::new() }, "main.c".into())).unwrap();
+        assert_eq!(read_eletrosim(&dir), None);
+        let esquema = dir.join("placa.esim").display().to_string();
+        write_eletrosim(&dir, Some(LigacaoEletroSim { esquema, referencia: " U2 ".into() })).unwrap();
+        let l = read_eletrosim(&dir).unwrap();
+        assert_eq!(l.esquema, "placa.esim");
+        assert_eq!(l.referencia, "U2");
+        let txt = std::fs::read_to_string(dir.join(MANIFEST)).unwrap();
+        assert!(txt.contains("\"eletrosim\"") && txt.contains("\"ref\": \"U2\""));
+        write_eletrosim(&dir, Some(LigacaoEletroSim::default())).unwrap();
+        assert!(!std::fs::read_to_string(dir.join(MANIFEST)).unwrap().contains("eletrosim"));
+        let _ = std::fs::remove_dir_all(&root);
+    }
     #[test]
     fn cria_projeto_pic_e_ino() {
         let root = std::env::temp_dir().join(format!("alpha_proj_{}", std::process::id()));
