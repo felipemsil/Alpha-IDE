@@ -159,6 +159,10 @@ impl AlphaApp {
         if !now && self.last_sync.elapsed() < std::time::Duration::from_secs(2) {
             return;
         }
+        // Enquanto um comando do Git roda, os arquivos de .git/ mudam: grava quando ele terminar.
+        if !now && self.running.as_ref().is_some_and(|r| r.tag == "git") {
+            return;
+        }
         self.last_sync = std::time::Instant::now();
         let mut dirs: Vec<PathBuf> = self.tabs.iter().filter_map(|t| t.dir.clone()).collect();
         dirs.extend(self.settings.project_dir.clone());

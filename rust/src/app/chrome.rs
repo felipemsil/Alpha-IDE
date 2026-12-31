@@ -963,7 +963,7 @@ impl AlphaApp {
                 )
                 .clicked()
                 {
-                    self.git_open = true;
+                    self.open_git();
                 }
                 strip_separator(ui);
                 if strip_button(

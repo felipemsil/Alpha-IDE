@@ -190,7 +190,7 @@ impl AlphaApp {
                 Cmd::Shell => self.toggle_bottom(BottomTab::Shell),
                 Cmd::Terminal => self.toggle_bottom(BottomTab::Terminal),
                 Cmd::Ai => self.ai_open = !self.ai_open,
-                Cmd::Git => self.git_open = true,
+                Cmd::Git => self.open_git(),
                 Cmd::Settings => self.settings_open = true,
                 Cmd::Shortcuts => self.help_open = true,
                 Cmd::Updates => self.check_updates(ctx),
@@ -334,7 +334,7 @@ impl AlphaApp {
                     3 => self.menu_ferramentas(ui),
                     _ => {
                         if look::menu_item(ui, "Controle de versões…", "Ctrl+Alt+G").clicked() {
-                            self.git_open = true;
+                            self.open_git();
                             ui.close();
                         }
                     }

@@ -100,6 +100,10 @@ fn files(dir: &Path) -> Vec<(String, PathBuf)> {
             if FORA.contains(&name.as_str()) || name.ends_with(".alf.salvando") {
                 continue;
             }
+            // Travas do Git (index.lock e afins) existem só enquanto um comando roda.
+            if name.ends_with(".lock") && p.strip_prefix(base).is_ok_and(|r| r.starts_with(".git")) {
+                continue;
+            }
             if p.is_dir() {
                 walk(base, &p, out);
             } else if p.is_file() {
@@ -301,6 +305,20 @@ pub fn from_folder(dir: &Path) -> Result<PathBuf, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn historico_do_git_vai_para_o_alf_sem_as_travas() {
+        let dir = std::env::temp_dir().join(format!("alpha_pac_git_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join(".git/refs")).unwrap();
+        std::fs::write(dir.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+        std::fs::write(dir.join(".git/index.lock"), "x").unwrap();
+        std::fs::write(dir.join("main.c"), "x").unwrap();
+        let names: Vec<String> = files(&dir).into_iter().map(|(r, _)| r).collect();
+        assert!(names.contains(&".git/HEAD".to_string()) && names.contains(&"main.c".to_string()));
+        assert!(!names.iter().any(|n| n.ends_with(".lock")));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn empacota_abre_e_grava_de_volta() {

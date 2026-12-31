@@ -7,6 +7,7 @@ pub mod devfs;
 pub mod edit;
 pub mod eletrosim;
 pub mod fpga;
+pub mod git;
 pub mod highlight;
 pub mod interactive;
 pub mod libraries;
