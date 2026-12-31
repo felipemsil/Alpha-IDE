@@ -23,6 +23,12 @@ static const char *TAB_NAMES[TAB_COUNT] = {"Apps", "SD"};
 
 enum Modal { M_NONE, M_CONFIRM_INSTALL, M_CONFIRM_DELETE, M_INSTALLING, M_INSTALLED, M_MESSAGE };
 
+// Teclas lidas num quadro. Fica aqui em cima porque o Arduino põe os protótipos das funções
+// antes da primeira função do .ino, e eles precisam já conhecer o tipo.
+struct Keys {
+  bool up, down, enter, esc, del, tab;
+};
+
 struct Entry {
   String name;     // nome mostrado
   String path;     // caminho no microSD ("" = app instalado em ota_0)
@@ -414,10 +420,6 @@ static void openEntry(const Entry &e) {
 }
 
 // ───────────────────────── teclado ─────────────────────────
-
-struct Keys {
-  bool up, down, enter, esc, del, tab;
-};
 
 static Keys readKeys() {
   Keys k = {};

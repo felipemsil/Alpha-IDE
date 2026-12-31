@@ -109,18 +109,6 @@ pub fn badge_small(x: f32, y: f32) -> Option<[u8; 3]> {
     Some(letter_at(x, y, 0.74, 50.0, 50.0).unwrap_or(RED))
 }
 
-/// Desenho do lado direito do ícone do .alf (o Felipe vai escolher um dos dois).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum IconeArquivo {
-    /// Microcontrolador pequeno, três pinos de cada lado.
-    Chip,
-    /// Algumas linhas de código, com recuo.
-    Codigo,
-}
-
-/// Desenho usado hoje no .alf (no .exe, no instalador e na galeria).
-pub const ICONE_ARQUIVO: IconeArquivo = IconeArquivo::Chip;
-
 /// Folha deitada no vermelho do logo, com o canto de cima dobrado em vermelho-escuro e o A à esquerda.
 fn sheet(x: f32, y: f32) -> Option<Option<[u8; 3]>> {
     let (x0, y0, x1, y1, fold) = (1.5, 17.0, 98.5, 83.0, 22.0);
@@ -150,39 +138,14 @@ fn small_chip(x: f32, y: f32) -> bool {
     })
 }
 
-/// Linhas de código: barras arredondadas de comprimentos diferentes, a do meio recuada.
-fn code_lines(x: f32, y: f32) -> Option<[u8; 3]> {
-    // (início, fim, y): a primeira é um comentário, mais clara
-    const LINES: [(f32, f32, f32); 5] = [(56.0, 80.0, 44.0), (56.0, 74.0, 51.0), (62.0, 88.0, 58.0), (62.0, 80.0, 65.0), (56.0, 68.0, 72.0)];
-    let h = 2.4;
-    for (i, &(a, b, cy)) in LINES.iter().enumerate() {
-        if (cy - h..=cy + h).contains(&y) {
-            let dx = if x < a + h { a + h - x } else if x > b - h { x - (b - h) } else { 0.0 };
-            if dx * dx + (y - cy).powi(2) <= h * h {
-                return Some(if i == 0 { LIGHT_FOLD } else { WHITE });
-            }
-        }
-    }
-    None
-}
-
-/// Ícone dos arquivos .alf com o desenho escolhido à direita do A.
-pub fn document_with(x: f32, y: f32, icone: IconeArquivo) -> Option<[u8; 3]> {
+/// Ícone dos arquivos .alf: a folha com o A e um microcontrolador pequeno à direita
+/// (o desenho que o Felipe escolheu, em 31/12/2026).
+pub fn document(x: f32, y: f32) -> Option<[u8; 3]> {
     if let Some(c) = sheet(x, y) {
         return c;
     }
-    let on = match icone {
-        IconeArquivo::Chip => small_chip(x, y).then_some(WHITE),
-        IconeArquivo::Codigo => code_lines(x, y),
-    };
-    Some(on.unwrap_or(RED))
+    Some(if small_chip(x, y) { WHITE } else { RED })
 }
-
-/// Ícone dos arquivos .alf (desenho de [`ICONE_ARQUIVO`]).
-pub fn document(x: f32, y: f32) -> Option<[u8; 3]> {
-    document_with(x, y, ICONE_ARQUIVO)
-}
-
 /// Rasteriza `f` (caixa de 100 × 100) em RGBA de `size` × `size`, com antisserrilhado 4 × 4.
 pub fn render(size: u32, f: impl Fn(f32, f32) -> Option<[u8; 3]>) -> Vec<u8> {
     let n = 4;
@@ -221,11 +184,6 @@ pub fn rgba(size: u32) -> Vec<u8> {
 /// Ícone dos arquivos .alf em RGBA.
 pub fn document_rgba(size: u32) -> Vec<u8> {
     render(size, document)
-}
-
-/// Ícone dos arquivos .alf em RGBA, com um desenho à escolha.
-pub fn document_rgba_with(size: u32, icone: IconeArquivo) -> Vec<u8> {
-    render(size, |x, y| document_with(x, y, icone))
 }
 
 /// Ícone da janela (barra de tarefas e Alt+Tab).

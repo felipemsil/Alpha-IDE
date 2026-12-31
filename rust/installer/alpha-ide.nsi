@@ -6,7 +6,7 @@
 ; e registra o desinstalador em "Aplicativos instalados".
 ;
 ; Montagem (veja build.sh):  makensis -DVERSION=0.2.0 -DEXE=caminho\alpha-ide.exe alpha-ide.nsi
-; Ícone do .alf: -DALF_ICON=alf-chip (padrão) ou -DALF_ICON=alf-codigo
+; Ícone do .alf: alf-chip (folha com o A e um microcontrolador pequeno)
 ; Modo silencioso: AlphaIDE-setup-x64.exe /S [/RELAUNCH]
 ;   /RELAUNCH abre a Alpha IDE no fim (usado pela atualização automática).
 

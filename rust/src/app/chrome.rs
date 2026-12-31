@@ -46,6 +46,7 @@ pub(super) enum Glyph {
     SaveAll,
     Verify,
     Upload,
+    Simulate,
     Stop,
     Format,
     Find,
@@ -226,6 +227,23 @@ pub(super) fn paint_glyph(p: &egui::Painter, c: Pos2, g: Glyph, color: Color32) 
         }
         Glyph::Stop => {
             rect(vec2(-6.0, -6.0), vec2(6.0, 6.0), 1.5);
+        }
+        Glyph::Simulate => {
+            // onda quadrada (sinal digital) sobre uma linha de base: simular o circuito
+            poly(
+                &[
+                    vec2(-9.0, 3.0),
+                    vec2(-5.0, 3.0),
+                    vec2(-5.0, -5.0),
+                    vec2(0.0, -5.0),
+                    vec2(0.0, 3.0),
+                    vec2(5.0, 3.0),
+                    vec2(5.0, -5.0),
+                    vec2(9.0, -5.0),
+                ],
+                false,
+            );
+            line(vec2(-9.0, 8.0), vec2(9.0, 8.0));
         }
         Glyph::Format => {
             for (y, x0, x1) in [
@@ -710,6 +728,19 @@ impl AlphaApp {
                 {
                     self.cmd_run();
                 }
+                let sim = strip_button(
+                    ui,
+                    Glyph::Simulate,
+                    "Simular no EletroSim (Ctrl+Shift+E)\nClique com o botão direito para escolher o esquema",
+                    false,
+                    has_doc && !running,
+                );
+                if sim.clicked() {
+                    self.cmd_simulate();
+                }
+                if sim.secondary_clicked() {
+                    self.open_eletrosim_link();
+                }
                 if strip_button(ui, Glyph::Stop, "Parar", false, running).clicked() {
                     self.cmd_stop();
                 }
@@ -932,7 +963,7 @@ impl AlphaApp {
                 )
                 .clicked()
                 {
-                    self.git_open = true;
+                    self.open_git();
                 }
                 strip_separator(ui);
                 if strip_button(

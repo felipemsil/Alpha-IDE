@@ -649,6 +649,190 @@ impl AlphaApp {
         }
     }
 
+    /// Janela "Controle de versões": começar, salvar versões, ligar ao GitHub, enviar e receber.
+    fn git_window(&mut self, ctx: &egui::Context) {
+        let mut open = true;
+        let mut run: Option<&'static str> = None;
+        let busy = self.running.is_some();
+        egui::Window::new("Controle de versões")
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .default_width(460.0)
+            .show(ctx, |ui| {
+                let Some(dir) = self.settings.project_dir.clone() else {
+                    ui.label("Abra um projeto para controlar as versões dele.");
+                    return;
+                };
+                ui.label(RichText::new(project::location(&dir).display().to_string()).size(11.0).color(TEXT_DIM));
+                ui.add_space(6.0);
+                if !self.git.installed {
+                    ui.label("O Git não está instalado. Instale o Git para Windows (git-scm.com) e abra a IDE de novo.");
+                    return;
+                }
+                if !self.git.repo {
+                    ui.label("Este projeto ainda não tem controle de versões. O histórico fica guardado dentro do próprio .alf e a pasta build/ fica de fora.");
+                    ui.add_space(6.0);
+                    if ui.add_enabled(!busy, egui::Button::new("Começar o controle de versões")).clicked() {
+                        run = Some("init");
+                    }
+                    return;
+                }
+                ui.horizontal(|ui| {
+                    if !self.git.branch.is_empty() {
+                        ui.label(RichText::new(format!("Ramo: {}", self.git.branch)).size(11.5));
+                        ui.add_space(8.0);
+                    }
+                    for (k, l) in [("status", "Status"), ("log", "Histórico"), ("diff", "Diferenças")] {
+                        if ui.add_enabled(!busy, egui::Button::new(l)).clicked() {
+                            run = Some(k);
+                        }
+                    }
+                });
+                ui.separator();
+                if !self.git.identity {
+                    ui.label("Quem assina as versões (fica gravado só neste projeto):");
+                    ui.horizontal(|ui| {
+                        ui.add(egui::TextEdit::singleline(&mut self.git.name).desired_width(150.0).hint_text("Nome"));
+                        ui.add(egui::TextEdit::singleline(&mut self.git.email).desired_width(190.0).hint_text("e-mail"));
+                        if ui.add_enabled(!busy, egui::Button::new("Gravar")).clicked() {
+                            run = Some("identity");
+                        }
+                    });
+                    ui.separator();
+                }
+                ui.label("O que mudou nesta versão");
+                ui.horizontal(|ui| {
+                    ui.add(egui::TextEdit::singleline(&mut self.git.message).desired_width(320.0).hint_text("ex.: LED pisca a cada 500 ms"));
+                    if ui.add_enabled(!busy && self.git.identity, egui::Button::new("Salvar versão")).on_hover_text("git add -A e git commit").clicked() {
+                        run = Some("commit");
+                    }
+                });
+                ui.separator();
+                ui.label("Repositório no GitHub (ou outro servidor)");
+                ui.horizontal(|ui| {
+                    ui.add(egui::TextEdit::singleline(&mut self.git.remote_text).desired_width(320.0).hint_text("https://github.com/usuario/projeto.git"));
+                    let changed = self.git.remote_text.trim() != self.git.origin;
+                    if ui.add_enabled(!busy && changed, egui::Button::new("Gravar endereço")).clicked() {
+                        run = Some("remote");
+                    }
+                });
+                ui.horizontal(|ui| {
+                    let has = !self.git.origin.is_empty();
+                    if ui.add_enabled(!busy && has, egui::Button::new("Enviar")).on_hover_text("git push").clicked() {
+                        run = Some("push");
+                    }
+                    if ui.add_enabled(!busy && has, egui::Button::new("Receber")).on_hover_text("git pull --ff-only").clicked() {
+                        run = Some("pull");
+                    }
+                    if !has {
+                        ui.label(RichText::new("Grave o endereço para enviar e receber.").size(11.0).color(TEXT_DIM));
+                    }
+                });
+                ui.add_space(4.0);
+                ui.label(RichText::new("O resultado aparece no Terminal. Se o GitHub pedir login, o Git abre a janela dele.").size(11.0).color(TEXT_DIM));
+            });
+        if let Some(k) = run {
+            self.cmd_git(k);
+        }
+        self.git_open = open;
+    }
+
+    /// Janela "Ligação com o EletroSim": qual esquema abrir e qual microcontrolador recebe o
+    /// firmware. Fica gravado no `projeto.json` do .alf.
+    fn eletrosim_window(&mut self, ctx: &egui::Context) {
+        let mut open = true;
+        let mut save = false;
+        let mut cancel = false;
+        let mut query = false;
+        let dir = self.settings.project_dir.clone();
+        egui::Window::new("Ligação com o EletroSim")
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .default_width(440.0)
+            .show(ctx, |ui| {
+                ui.label(
+                    RichText::new("O botão Simular (Ctrl+Shift+E) compila, manda o firmware para o EletroSim e começa a simular. Recompilar reinicia a simulação sozinha.")
+                        .size(11.0)
+                        .color(TEXT_DIM),
+                );
+                ui.add_space(8.0);
+                ui.label("Esquema do EletroSim (.esim)");
+                ui.horizontal(|ui| {
+                    ui.add(egui::TextEdit::singleline(&mut self.esim.esquema).desired_width(300.0).hint_text("vazio: usa o esquema aberto no EletroSim"));
+                    if ui.button("Escolher...").clicked() {
+                        let mut d = rfd::FileDialog::new().add_filter("Esquema do EletroSim", &["esim"]);
+                        if let Some(p) = dir.as_ref().and_then(|d| project::location(d).parent().map(Path::to_path_buf)) {
+                            d = d.set_directory(p);
+                        }
+                        if let Some(p) = d.pick_file() {
+                            self.esim.esquema = p.display().to_string();
+                        }
+                    }
+                });
+                ui.add_space(6.0);
+                ui.label("Microcontrolador do esquema (ref)");
+                ui.horizontal(|ui| {
+                    ui.add(egui::TextEdit::singleline(&mut self.esim.referencia).desired_width(80.0).hint_text("U1"));
+                    if ui.button("Consultar o EletroSim").on_hover_text("Lista os microcontroladores do esquema aberto no EletroSim").clicked() {
+                        query = true;
+                    }
+                });
+                if !self.esim.mcus.is_empty() {
+                    ui.horizontal_wrapped(|ui| {
+                        for (r, peca) in self.esim.mcus.clone() {
+                            if ui.selectable_label(self.esim.referencia == r, format!("{r} · {peca}")).clicked() {
+                                self.esim.referencia = r;
+                            }
+                        }
+                    });
+                }
+                if !self.esim.status.is_empty() {
+                    ui.label(RichText::new(&self.esim.status).size(11.0).color(TEXT_DIM));
+                }
+                ui.label(RichText::new("Vazio: vale o único microcontrolador do esquema.").size(11.0).color(TEXT_DIM));
+                ui.add_space(10.0);
+                ui.horizontal(|ui| {
+                    if ui.button("Gravar no projeto").clicked() {
+                        save = true;
+                    }
+                    if ui.button("Cancelar").clicked() {
+                        cancel = true;
+                    }
+                });
+            });
+        if query {
+            match eletrosim::status() {
+                Ok((esquema, mcus)) => {
+                    self.esim.status = match (&esquema, mcus.len()) {
+                        (_, 0) => "O esquema aberto no EletroSim não tem microcontrolador.".into(),
+                        (Some(e), n) => format!("{n} microcontrolador(es) em {e}."),
+                        (None, n) => format!("{n} microcontrolador(es) no esquema aberto."),
+                    };
+                    if self.esim.esquema.trim().is_empty() {
+                        if let Some(e) = esquema {
+                            self.esim.esquema = e;
+                        }
+                    }
+                    if self.esim.referencia.trim().is_empty() {
+                        if let [(r, _)] = mcus.as_slice() {
+                            self.esim.referencia = r.clone();
+                        }
+                    }
+                    self.esim.mcus = mcus;
+                }
+                Err(e) => self.esim.status = e,
+            }
+        }
+        if save {
+            self.save_eletrosim_link();
+        }
+        if save || cancel || !open {
+            self.esim.open = false;
+        }
+    }
+
     pub(super) fn menu_ferramentas(&mut self, ui: &mut egui::Ui) {
         if look::menu_item(ui, "Autoformatação", "Ctrl+T").clicked() {
             self.cmd_format();
@@ -675,6 +859,15 @@ impl AlphaApp {
         if look::menu_item(ui, "Plotter serial", "").clicked() {
             self.show_bottom = true;
             self.bottom_tab = BottomTab::Plotter;
+            ui.close();
+        }
+        ui.separator();
+        if look::menu_item(ui, "Simular no EletroSim", "Ctrl+Shift+E").clicked() {
+            self.cmd_simulate();
+            ui.close();
+        }
+        if look::menu_item(ui, "Ligação com o EletroSim...", "").clicked() {
+            self.open_eletrosim_link();
             ui.close();
         }
         ui.separator();
@@ -2274,44 +2467,10 @@ impl AlphaApp {
             }
         }
         if self.git_open {
-            let mut open = true;
-            let mut run = None;
-            egui::Window::new("Controle de versões")
-                .open(&mut open)
-                .collapsible(false)
-                .resizable(false)
-                .show(ctx, |ui| {
-                    let dir = self
-                        .settings
-                        .project_dir
-                        .clone()
-                        .map(|p| p.display().to_string())
-                        .unwrap_or_else(|| "(nenhum projeto aberto)".into());
-                    ui.label(RichText::new(dir).size(11.0).color(TEXT_DIM));
-                    ui.add_space(6.0);
-                    ui.horizontal(|ui| {
-                        for (k, l) in [
-                            ("status", "Status"),
-                            ("log", "Histórico"),
-                            ("diff", "Diferenças"),
-                        ] {
-                            if ui.button(l).clicked() {
-                                run = Some(k);
-                            }
-                        }
-                    });
-                    ui.label(
-                        RichText::new("O resultado aparece no Terminal.")
-                            .size(11.0)
-                            .color(TEXT_DIM),
-                    );
-                });
-            if let Some(k) = run {
-                self.show_bottom = true;
-                self.bottom_tab = BottomTab::Terminal;
-                self.cmd_git(k);
-            }
-            self.git_open = open;
+            self.git_window(ctx);
+        }
+        if self.esim.open {
+            self.eletrosim_window(ctx);
         }
         if let Some(Confirm::DeleteProject(path)) = &self.confirm {
             let path = path.clone();

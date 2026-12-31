@@ -16,12 +16,9 @@ A placa pode ser `auto`: o projeto usa a placa que estiver conectada. Projetos a
 `Nome.alf/`, ou pasta com um arquivo .alf ao lado do código) viram arquivo .alf na primeira vez
 que abrem; a pasta antiga fica guardada em `.alpha-antigos/`, ao lado.
 
-Há dois ícones prontos em `assets/`:
-
-- `alf-chip.ico`: folha com um microcontrolador pequeno (padrão);
-- `alf-codigo.ico`: folha com linhas de código coloridas ao lado.
-
-O instalador usa o escolhido em `ALF_ICON` (veja `installer/build.sh`).
+O ícone do .alf é `assets/alf-chip.ico`: a folha com o A e um microcontrolador pequeno à direita
+(escolhido em 31/12/2026). O .exe guarda esse ícone como recurso 2, que o Explorador usa nas pastas de
+trabalho, e o instalador associa ele aos arquivos .alf.
 
 ## Onde a aparência muda em relação à versão em Python
 
