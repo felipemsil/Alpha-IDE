@@ -1,0 +1,60 @@
+# Compila o firmware do launcher do Cardputer (firmware/cardputer/AlphaLauncher) a cada mudança
+# nele, sem precisar do computador. O .bin pronto fica nos artefatos da execução, na aba Actions.
+name: Firmware do Cardputer
+
+on:
+  push:
+    branches: [master]
+    paths:
+      - "firmware/cardputer/**"
+      - ".github/workflows/firmware-cardputer.yml"
+  pull_request:
+    paths:
+      - "firmware/cardputer/**"
+      - ".github/workflows/firmware-cardputer.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  compilar:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: arduino/setup-arduino-cli@v2
+
+      - name: Guardar o núcleo ESP32 e as bibliotecas entre execuções
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.arduino15
+            ~/Arduino/libraries
+          key: arduino-esp32-${{ hashFiles('.github/workflows/firmware-cardputer.yml') }}
+
+      - name: Instalar o núcleo ESP32 e a biblioteca M5Cardputer
+        run: |
+          arduino-cli config init --overwrite
+          arduino-cli config add board_manager.additional_urls https://espressif.github.io/arduino-esp32/package_esp32_index.json
+          arduino-cli core update-index
+          arduino-cli core install esp32:esp32
+          arduino-cli lib install M5Cardputer
+
+      - name: Compilar o launcher
+        run: |
+          arduino-cli compile \
+            --fqbn esp32:esp32:m5stack_cardputer \
+            --warnings default \
+            --output-dir build \
+            firmware/cardputer/AlphaLauncher
+          ls -l build
+
+      - name: Guardar o .bin
+        uses: actions/upload-artifact@v4
+        with:
+          name: AlphaLauncher-cardputer
+          path: |
+            build/AlphaLauncher.ino.merged.bin
+            build/AlphaLauncher.ino.bin
+          if-no-files-found: error
