@@ -2,7 +2,7 @@
 #include "config.h"
 #include <esp_ota_ops.h>
 #include <esp_partition.h>
-#include <mbedtls/sha256.h>
+#include "sha256_mini.h"
 
 static const esp_partition_t *otaPartition() {
   return esp_partition_find_first(ESP_PARTITION_TYPE_APP, ESP_PARTITION_SUBTYPE_APP_OTA_0, nullptr);
@@ -115,16 +115,14 @@ void bootInstalledApp() {
 }
 
 String sha256File(fs::File &f) {
-  mbedtls_sha256_context ctx;
-  mbedtls_sha256_init(&ctx);
-  mbedtls_sha256_starts(&ctx, 0);
+  Sha256Mini ctx;
+  sha256_mini_init(&ctx);
   static uint8_t buf[4096];
   f.seek(0);
   int n;
-  while ((n = f.read(buf, sizeof(buf))) > 0) mbedtls_sha256_update(&ctx, buf, n);
+  while ((n = f.read(buf, sizeof(buf))) > 0) sha256_mini_update(&ctx, buf, (size_t)n);
   uint8_t out[32];
-  mbedtls_sha256_finish(&ctx, out);
-  mbedtls_sha256_free(&ctx);
+  sha256_mini_finish(&ctx, out);
   char hex[65];
   for (int i = 0; i < 32; i++) sprintf(hex + i * 2, "%02x", out[i]);
   hex[64] = 0;
